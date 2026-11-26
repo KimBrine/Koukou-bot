@@ -131,6 +131,34 @@ class BehaviorSettingsTests(unittest.TestCase):
 
 
 class SnowLumaConsoleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bootstrap_route_requires_fixed_same_origin_and_console_token(self):
+        from unittest.mock import AsyncMock
+        from aiohttp.test_utils import TestClient, TestServer
+        from koukou.admin import Admin, SNOWLUMA_BOOTSTRAP_PATH, SNOWLUMA_STUDIO_ORIGIN
+        from koukou.memory import Memory, LongMemory
+        from koukou.plugins import PluginManager
+
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root, environ={})
+            admin = Admin(config, PluginManager(root), Memory(config.data_dir), LongMemory(config.data_dir, None))
+            helper = AsyncMock(return_value={'ok': True, 'password': '0123456789abcdef'})
+            admin.request_snowluma_bootstrap = helper
+            async with TestClient(TestServer(admin.app())) as client:
+                headers = {'Host': '127.0.0.1:8793', 'Origin': SNOWLUMA_STUDIO_ORIGIN, 'Sec-Fetch-Site': 'same-origin'}
+                denied = await client.post(SNOWLUMA_BOOTSTRAP_PATH, json={'purpose': 'fill'}, headers=headers)
+                self.assertEqual(denied.status, 401)
+                headers['X-Admin-Token'] = admin.token
+                denied = await client.post(SNOWLUMA_BOOTSTRAP_PATH, json={'purpose': 'fill'},
+                                           headers={**headers, 'Sec-Fetch-Site': 'same-site'})
+                self.assertEqual(denied.status, 403)
+                alias = await client.post('/api/snowluma-bootstrap', json={'purpose': 'fill'}, headers=headers)
+                self.assertEqual(alias.status, 403)
+                helper.assert_not_awaited()
+                accepted = await client.post(SNOWLUMA_BOOTSTRAP_PATH, json={'purpose': 'fill'}, headers=headers)
+                self.assertEqual(accepted.headers['Cache-Control'], 'no-store')
+                self.assertTrue((await accepted.json())['ok'])
+                helper.assert_awaited_once_with('fill')
+
     async def test_saved_settings_do_not_replace_the_active_connection_status(self):
         from unittest.mock import AsyncMock, patch
         from koukou.admin import Admin

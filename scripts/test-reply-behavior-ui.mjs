@@ -18,6 +18,10 @@ assert.doesNotMatch(run(`configForm(['TYPING_STATUS_ENABLED'])`),/<fieldset disa
 html=run('pageLogin()')
 assert.match(html,/SnowLuma连接/);assert.match(html,/ONEBOT_WS_URL/)
 assert.doesNotMatch(html,/id="qqQr"|id="qqLogout"/)
+assert.doesNotMatch(html,/id="snowlumaReveal"/)
+run(`state.backend.snowluma={bootstrapAvailable:true}`)
+assert.match(run('pageLogin()'),/打开 SnowLuma 并填入令牌/)
+assert.match(run('pageLogin()'),/查看初始令牌/)
 run(`state.backend.snowluma={panelStatus:'ready',restartNeeded:true};
      state.bot={onebotConnected:false,online:false,probeVerified:false,selfId:'123456',onebotUrl:'ws://127.0.0.1:3012/'}`)
 html=run('pageLogin()')

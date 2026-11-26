@@ -1343,6 +1343,7 @@ function restoreOpenDetails(list){
 // ===== QQ 登录（换号/扫码）：登录态在 LLBot，这里只调它的接口 =====
 let qqPollTimer = null
 let snowlumaRestart = null
+const SNOWLUMA_ORIGIN = 'http://127.0.0.1:5099'
 function stopQqPoll(){ if (qqPollTimer) { clearInterval(qqPollTimer); qqPollTimer = null } }
 function qqMask(uin){ const s = String(uin || ''); return s ? s.slice(0, 4) + '***' + s.slice(-2) : '—' }
 function snowlumaPanelLabel(){
@@ -1381,6 +1382,64 @@ function paintSnowlumaStatus(){
   box.innerHTML = html
   box.dataset.view = html
 }
+function exchangeSnowlumaMessage(panel, message, replyType, timeout, repeat = false) {
+  return new Promise(resolve => {
+    const finish = value => {
+      clearTimeout(timer)
+      if (retry) clearInterval(retry)
+      window.removeEventListener('message', receive)
+      resolve(value)
+    }
+    const receive = event => {
+      if (event.origin === SNOWLUMA_ORIGIN && event.source === panel && event.data?.type === replyType) finish(event.data)
+    }
+    const send = () => {
+      if (panel.closed) finish(null)
+      else panel.postMessage(message, SNOWLUMA_ORIGIN)
+    }
+    const timer = setTimeout(() => finish(null), timeout)
+    const retry = repeat ? setInterval(send, 250) : null
+    window.addEventListener('message', receive)
+    send()
+  })
+}
+async function snowlumaBootstrap(button, purpose) {
+  const panel = purpose === 'fill' ? window.open(SNOWLUMA_ORIGIN + '/', '_blank') : null
+  if (purpose === 'fill' && !panel) {
+    toast('浏览器拦截了 SnowLuma 窗口，请允许本机控制台打开新标签页', true)
+    return
+  }
+  button.disabled = true
+  try {
+    if (panel) {
+      const ready = await exchangeSnowlumaMessage(panel, {type:'koukou-snowluma-hello'}, 'koukou-snowluma-ready', 10000, true)
+      if (!ready) {
+        toast('已打开面板，未收到自动填充响应。可刷新 SnowLuma 标签页后重试。', true)
+        return
+      }
+      if (ready.canFill !== true) return
+    }
+    toast('请在 Windows 提示中确认本次操作')
+    const result = await api('/api/action/snowluma-bootstrap', {purpose})
+    if (!result.ok) {
+      if (result.code !== 'declined') toast({
+        busy: '已有一项令牌操作正在等待确认',
+        unavailable: '当前没有可用的初始令牌。已改密时请使用自己的密码。',
+        'desktop-unavailable': '无法打开本机确认窗口',
+      }[result.code] || '操作未完成', true)
+      return
+    }
+    if (panel) {
+      const filled = await exchangeSnowlumaMessage(panel, {type:'koukou-snowluma-fill', password:result.password}, 'koukou-snowluma-filled', 3000)
+      if (filled?.filled) toast('初始令牌已填入，请在 SnowLuma 页面点击进入控制台')
+      else toast('登录页已变化，请在 SnowLuma 标签页检查输入框', true)
+    }
+  } catch (error) {
+    toast(error.message, true)
+  } finally {
+    button.disabled = false
+  }
+}
 function pageLogin(){
   if (officialMode()) return '<h1>QQ 官方连接</h1>' + officialConnectionCard()
     + '<section class="card" id="snowlumaConnection"><h2>SnowLuma / OneBot接入</h2><p class="note">SnowLuma 使用独立的 OneBot 实例和 QQ 号。请在 SnowLuma 面板完成首次设置和 QQ 登录。</p><div class="flexbar"><a class="btn" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开本机SnowLuma</a><a class="btn" href="https://snowluma.github.io/en/docs/guide/configuration" target="_blank" rel="noreferrer noopener">连接配置说明</a></div></section>'
@@ -1390,7 +1449,9 @@ function pageLogin(){
       <h2>接入状态</h2>
       <div id="snowlumaStatus" aria-live="polite">${snowlumaStatusHTML()}</div>
       <div class="flexbar">
-        <a class="btn primary" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开 SnowLuma 面板</a>
+        ${state?.backend?.snowluma?.bootstrapAvailable
+          ? '<button class="btn primary" id="snowlumaOpen">打开 SnowLuma 并填入令牌</button><button class="btn" id="snowlumaReveal">查看初始令牌</button><a class="btn" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">仅打开面板</a>'
+          : '<a class="btn primary" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开 SnowLuma 面板</a>'}
         <button class="btn" id="snowlumaRefresh">刷新状态</button>
         <a class="btn" href="#humanize">回复行为</a>
       </div>
@@ -1517,6 +1578,10 @@ async function bind(){
   refreshSummaryControls()
   bindOfficialConnection()
   const checkUpdate=document.getElementById('checkUpdate');if(checkUpdate)checkUpdate.onclick=()=>refreshUpdates(true)
+  const snowlumaOpen = document.getElementById('snowlumaOpen')
+  if (snowlumaOpen) snowlumaOpen.onclick = () => snowlumaBootstrap(snowlumaOpen, 'fill')
+  const snowlumaReveal = document.getElementById('snowlumaReveal')
+  if (snowlumaReveal) snowlumaReveal.onclick = () => snowlumaBootstrap(snowlumaReveal, 'reveal')
   const snowlumaRefresh = document.getElementById('snowlumaRefresh')
   if (snowlumaRefresh) snowlumaRefresh.onclick = async () => {
     snowlumaRefresh.disabled = true

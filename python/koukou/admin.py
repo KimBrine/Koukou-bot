@@ -10,6 +10,8 @@ import copy
 import re
 import uuid
 import math
+import subprocess
+import sys
 from datetime import datetime
 from urllib.parse import urlsplit
 from .migration import report
@@ -41,6 +43,8 @@ from .transport_policy import (official, provider, backend_metadata, validate_se
                                UNAVAILABLE_ACTIONS, unavailable)
 
 SNOWLUMA_PANEL = 'http://127.0.0.1:5099/'
+SNOWLUMA_STUDIO_ORIGIN = 'http://127.0.0.1:8793'
+SNOWLUMA_BOOTSTRAP_PATH = '/api/action/snowluma-bootstrap'
 DEFAULT_ONEBOT_URL = 'ws://127.0.0.1:3001'
 
 
@@ -122,6 +126,12 @@ class Admin:
         self.onebot, self.model = onebot, model
         self.onebot_implementation = config.get('ONEBOT_IMPLEMENTATION', 'auto')
         self.snowluma = not official(config) and self.onebot_implementation == 'snowluma'
+        self.snowluma_bootstrap = None
+        if self.snowluma and onebot and sys.platform == 'win32' and config.get('KOUKOU_SNOWLUMA_BOOTSTRAP') == '1':
+            candidate = config.root.parent / 'snow_login_credential.py'
+            if candidate.is_file() and not candidate.is_symlink():
+                self.snowluma_bootstrap = candidate
+        self.snowluma_bootstrap_lock = asyncio.Lock()
         self.group_names, self.friend_names, self.group_members = {}, {}, {}
         plugins.config = config
         self.commands = CommandRegistry(config, plugins)
@@ -232,6 +242,7 @@ class Admin:
             "open-python-folder": lambda _: self.lifecycle.open_folder(self.plugins.directory),
             "say": self.say,
             "qq-official-binding": self.official_binding,
+            "snowluma-bootstrap": lambda payload: self.request_snowluma_bootstrap(payload.get('purpose')),
         }
         if official(config):
             def blocked(_):
@@ -254,6 +265,40 @@ class Admin:
 
     def reject_napcat_restart(self, _):
         raise ValueError('请在 SnowLuma 管理面板中维护 QQ 连接')
+
+    async def request_snowluma_bootstrap(self, purpose):
+        if purpose not in ('fill', 'reveal') or not self.snowluma_bootstrap:
+            return {'ok': False, 'code': 'unavailable'}
+        if self.snowluma_bootstrap_lock.locked():
+            return {'ok': False, 'code': 'busy'}
+        async with self.snowluma_bootstrap_lock:
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', str(self.snowluma_bootstrap), purpose,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            try:
+                stdout, _ = await asyncio.wait_for(child.communicate(), 60)
+                if child.returncode or len(stdout) > 256:
+                    return {'ok': False, 'code': 'unavailable'}
+                result = json.loads(stdout)
+                if isinstance(result, dict) and result.get('ok') is True:
+                    if purpose == 'reveal':
+                        return {'ok': True}
+                    password = result.get('password')
+                    if isinstance(password, str) and re.fullmatch('[a-f0-9]{16}', password):
+                        return {'ok': True, 'password': password}
+                code = result.get('code') if isinstance(result, dict) else None
+                return {'ok': False, 'code': code if code in ('declined', 'desktop-unavailable') else 'unavailable'}
+            except (TimeoutError, ValueError):
+                return {'ok': False, 'code': 'unavailable'}
+            finally:
+                if child.returncode is None:
+                    try:
+                        child.kill()
+                    except ProcessLookupError:
+                        pass
+                    await child.wait()
 
     def get_official(self, _):
         return self.official_metadata()
@@ -560,6 +605,7 @@ class Admin:
                 'panelStatus': await snowluma_panel_status() if query.get('connection') == '1' and self.onebot else None,
                 'restartNeeded': restart_needed,
                 'preview': self.onebot is None,
+                'bootstrapAvailable': self.snowluma_bootstrap is not None,
             }
         provider=c.get('VISION_PROVIDER','dashscope')
         custom=self.vision_providers.get(provider.partition(':')[2]) if provider.startswith('custom:') else (self.vision_providers.get(self.vision_providers.items[0]['id']) if provider=='custom' and self.vision_providers.items else None)
@@ -1311,13 +1357,20 @@ class Admin:
                     if request.content_type != "application/json":
                         return web.json_response({"error": "仅支持application/json"}, status=415)
                     action = path.removeprefix("/api/action/") if path.startswith("/api/action/") else path.removeprefix("/api/")
+                    headers = {}
+                    if action == 'snowluma-bootstrap':
+                        if (path != SNOWLUMA_BOOTSTRAP_PATH or origin != SNOWLUMA_STUDIO_ORIGIN
+                                or host != '127.0.0.1:8793'
+                                or request.headers.get('Sec-Fetch-Site') != 'same-origin'):
+                            return web.json_response({'error': '请在本机 Koukou 控制台打开此功能'}, status=403)
+                        headers['Cache-Control'] = 'no-store'
                     if action not in self.actions:
                         return web.json_response({"error": "该接口尚未迁移到Python", "action": action}, status=501)
                     body = await request.json()
                     if not isinstance(body, dict):
                         raise ValueError("请求体必须为对象")
                     result = self.actions[action](body)
-                    return web.json_response(await result if inspect.isawaitable(result) else result)
+                    return web.json_response(await result if inspect.isawaitable(result) else result, headers=headers)
                 return web.json_response({"error": "该接口尚未迁移到Python"}, status=501 if path.startswith("/api/") else 404)
             except (ValueError, SyntaxError, KeyError, OSError) as exc:
                 return web.json_response({"error": str(exc)}, status=400)
