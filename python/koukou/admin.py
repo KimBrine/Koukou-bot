@@ -40,6 +40,37 @@ from .config import parse_env
 from .transport_policy import (official, provider, backend_metadata, validate_settings,
                                UNAVAILABLE_ACTIONS, unavailable)
 
+SNOWLUMA_PANEL = 'http://127.0.0.1:5099/'
+DEFAULT_ONEBOT_URL = 'ws://127.0.0.1:3001'
+
+
+async def snowluma_panel_status():
+    """Check the local login page without a session, credentials, or redirects."""
+    import aiohttp
+
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=0.8)) as session:
+            async with session.get(SNOWLUMA_PANEL, allow_redirects=False) as response:
+                if response.status == 200 and response.content_type == 'text/html':
+                    try:
+                        page = await response.content.readexactly(4096)
+                    except asyncio.IncompleteReadError as error:
+                        page = error.partial
+                    if re.search(rb'<title>\s*SnowLuma\b', page, re.IGNORECASE):
+                        return 'ready'
+                return 'unexpected'
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        return 'unreachable'
+
+
+def onebot_display_url(url):
+    """Keep credentials and query parameters out of the status payload."""
+    try:
+        parts = urlsplit(url)
+        return parts._replace(netloc=parts.netloc.rsplit('@', 1)[-1], query='', fragment='').geturl()
+    except ValueError:
+        return ''
+
 
 # Read-only form defaults follow the native consumers. This does not seed .env
 # from a JavaScript template (whose defaults can differ during migration).
@@ -89,6 +120,8 @@ class Admin:
     def __init__(self, config, plugins, memory, long_memory, *, onebot=None, model=None, sticker_tag_model=None, stickers=None, media_delivery=None):
         self.config, self.plugins, self.memory, self.long_memory = config, plugins, memory, long_memory
         self.onebot, self.model = onebot, model
+        self.onebot_implementation = config.get('ONEBOT_IMPLEMENTATION', 'auto')
+        self.snowluma = not official(config) and self.onebot_implementation == 'snowluma'
         self.group_names, self.friend_names, self.group_members = {}, {}, {}
         plugins.config = config
         self.commands = CommandRegistry(config, plugins)
@@ -116,7 +149,7 @@ class Admin:
         self.media = media_delivery or (MediaDelivery(config, onebot, plugins) if onebot else None)
         self.retag_job, self.background = None, set()
         self.watch = None
-        self.login = LoginManagement(config,onebot) if onebot and not official(config) and config.get('ONEBOT_IMPLEMENTATION','auto')!='snowluma' else None
+        self.login = LoginManagement(config,onebot) if onebot and not official(config) and not self.snowluma else None
         self.official_transport = onebot if official(config) else None
         self.lifecycle = Lifecycle(config)
         self.native_identity = None
@@ -205,14 +238,22 @@ class Admin:
                 raise ValueError(unavailable('console'))
             for name in UNAVAILABLE_ACTIONS:
                 self.actions[name] = blocked
+        elif self.snowluma:
+            self.actions['restart-napcat'] = self.reject_napcat_restart
 
     def official_metadata(self):
         value = backend_metadata(self.config, self.official_transport)
+        if not official(self.config):
+            value.update(implementation=self.onebot_implementation, typingStatusAvailable=self.snowluma,
+                         label='SnowLuma / OneBot' if self.snowluma else 'OneBot / NapCat / LLBot / SnowLuma')
         if official(self.config):
             value['modelConfigured'] = bool(self.config.get('DEEPSEEK_API_KEY'))
         if official(self.config) and self.onebot is None:
             value.update(available=False, binding={'phase': 'preview'})
         return value
+
+    def reject_napcat_restart(self, _):
+        raise ValueError('请在 SnowLuma 管理面板中维护 QQ 连接')
 
     def get_official(self, _):
         return self.official_metadata()
@@ -500,11 +541,26 @@ class Admin:
             raise ValueError('这个服务商还没有配置Key')
         return {**await detect_models(url,key),'provider':provider}
 
-    async def state(self, _):
+    async def state(self, query):
         stats = self.runtime_stats.snapshot()
         version = self.updates.current_version if self.updates is not None else 'unknown'
         c=self.config
         health=self.onebot.status() if self.onebot else {'connected':False,'online':False,'probeVerified':False,'selfId':''}
+        backend = self.official_metadata()
+        saved_url = c.get('ONEBOT_WS_URL', DEFAULT_ONEBOT_URL)
+        active_url = getattr(self.onebot, 'url', saved_url) if not official(c) else saved_url
+        if self.snowluma:
+            restart_needed = bool(self.onebot and (
+                saved_url != active_url
+                or c.get('ONEBOT_ACCESS_TOKEN') != getattr(self.onebot, 'token', c.get('ONEBOT_ACCESS_TOKEN'))
+                or c.get('ONEBOT_IMPLEMENTATION', 'auto') != self.onebot_implementation
+            ))
+            backend['snowluma'] = {
+                'panelUrl': SNOWLUMA_PANEL,
+                'panelStatus': await snowluma_panel_status() if query.get('connection') == '1' and self.onebot else None,
+                'restartNeeded': restart_needed,
+                'preview': self.onebot is None,
+            }
         provider=c.get('VISION_PROVIDER','dashscope')
         custom=self.vision_providers.get(provider.partition(':')[2]) if provider.startswith('custom:') else (self.vision_providers.get(self.vision_providers.items[0]['id']) if provider=='custom' and self.vision_providers.items else None)
         vision_model=c.get('VISION_MODEL','deepseek-flash') if provider=='deepseek' else c.get('DASHSCOPE_MODEL','qwen-vl-plus') if provider=='dashscope' else (custom or {}).get('model',c.get('VISION_CUSTOM_MODEL'))
@@ -521,7 +577,7 @@ class Admin:
                 rate=float(rate)
                 if re.fullmatch(r'[1-9][0-9]{0,14}',group.strip()) and math.isfinite(rate):rates[int(group)]=max(0,min(1,rate))
             except ValueError:pass
-        try:onebot_port=urlsplit(c.get('ONEBOT_WS_URL','ws://127.0.0.1:3001')).port or 3001
+        try:onebot_port=urlsplit(active_url).port or 3001
         except ValueError:onebot_port=None
         watch=self.watch
         config={'whitelist':sorted(c.ids('WHITELIST_GROUPS')),'whitelistGroups':sorted(c.ids('WHITELIST_GROUPS')),
@@ -541,12 +597,13 @@ class Admin:
                 'summaryActiveLimits':{'maxMessages':None if unrestricted else float(self.effective_config_value('SUMMARY_MAX_MESSAGES')),'maxOutputTokens':None if unrestricted else float(self.effective_config_value('SUMMARY_MAX_TOKENS')),'taskTimeoutMinutes':None if unrestricted else float(self.effective_config_value('SUMMARY_TASK_TIMEOUT_MINUTES'))},
                 'targetWatch':{'group':watch.group_id,'user':watch.user_id,'pending':len(watch.pending)} if watch and watch.enabled else None}
         return {"now": time.time()*1000, "version": version + "-python-migration", "pid": os.getpid(),
-                "backend": self.official_metadata(),
+                "startedAt": self.started,
+                "backend": backend,
                 "uptimeSec": int(time.time()-self.started),
                 "bot": {**health,'connected':health.get('online') is True,'onebotConnected':health.get('connected') is True,
                         "model":c.get('DEEPSEEK_MODEL','deepseek-flash'),'deepseekReasoningEffort':'max' if 'deepseek' in c.get('DEEPSEEK_MODEL','deepseek-flash').lower() else c.get('DEEPSEEK_REASONING_EFFORT') or None,'visionModel':vision_model if vision_ready else None,
                         'webSearch':c.enabled('WEB_SEARCH_ENABLED') and c.get('WEB_SEARCH_PROVIDER','auto')!='off',
-                        'onebotUrl':c.get('ONEBOT_WS_URL','ws://127.0.0.1:3001'),'napcatPort':None,'napcatPortNumber':onebot_port},
+                        'onebotUrl':onebot_display_url(active_url),'napcatPort':None,'napcatPortNumber':onebot_port},
                 "config":config,
                 "today": today_stats(self.config.data_dir/'daily',self.memory), "summaryProgress": list(self.summaries.progress.items.values()) if self.summaries else [], "replies": stats['replies'],
                 "today_replies": stats['today_replies'], "counters": stats['counters'], "migration": self.get_migration({})}
@@ -1082,6 +1139,17 @@ class Admin:
             raise ValueError('SnowLuma使用原QQ身份，请配置独立OneBot实例；不能覆盖当前官方OpenID实例')
         if clean.get('ONEBOT_IMPLEMENTATION',self.config.get('ONEBOT_IMPLEMENTATION','auto')) not in {'auto','napcat','llbot','snowluma'}:
             raise ValueError('请选择支持的OneBot实现')
+        if 'ONEBOT_WS_URL' in clean:
+            url = clean['ONEBOT_WS_URL'].strip()
+            try:
+                parts = urlsplit(url)
+                valid = (parts.scheme in {'ws', 'wss'} and parts.hostname and parts.port != 0
+                         and '@' not in parts.netloc and not parts.fragment and not re.search(r'\s', url))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError('请输入有效的 ws:// 或 wss:// 地址，连接令牌请单独填写')
+            clean['ONEBOT_WS_URL'] = url
         if clean.get('REPLY_PACING_MODE',self.config.get('REPLY_PACING_MODE','character')) not in {'character','word'}:
             raise ValueError('回复节奏只能按字或文字单元计算')
         if (str(clean.get('TYPING_STATUS_ENABLED','0')).lower() in {'1','true','yes','on'}

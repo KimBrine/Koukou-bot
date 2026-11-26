@@ -18,6 +18,8 @@ let page = location.hash.replace('#','') || 'overview'
 if (!PAGES.some(p => p[0] === page)) page = 'overview'
 let state = null
 const officialMode = () => state?.backend?.provider === 'qq-official'
+const snowlumaMode = () => state?.backend?.implementation === 'snowluma' && !officialMode()
+const statePath = () => ['login', 'overview'].includes(page) ? '/api/state?connection=1' : '/api/state'
 const protocolAllows = capability => !officialMode() || state?.backend?.capabilities?.[capability] === true
 const OFFICIAL_HISTORY_NOTE = '官方通道尚不能确认完整群历史，群总结暂不可用；收到的有限消息不会被当成全天记录。'
 const OFFICIAL_IDENTITY_NOTE = '内部编号（非QQ号）仅供本控制台关联会话；实际身份使用 OpenID，群成员和私聊身份分别授权，不继承旧 QQ 权限。'
@@ -247,7 +249,7 @@ function renderNav(){
   const nav = document.getElementById('nav')
   nav.innerHTML = ''
   PAGES.forEach(([id,label]) => {
-    const b = $('<button>' + label + '</button>')
+    const b = $('<button>' + (id === 'login' && snowlumaMode() ? '☰  SnowLuma 接入' : label) + '</button>')
     if (id === page) b.classList.add('on')
     b.onclick = () => { page = id; location.hash = id; renderNav(); render() }
     nav.appendChild(b)
@@ -265,7 +267,7 @@ function accountStatusText(b = {}) {
   if (b.qqOnline === false) return 'QQ 已离线'
   if (b.qqGood === false) return 'QQ 服务异常'
   if (b.statusError === '控制台未响应') return '控制台未响应'
-  if (!b.onebotConnected) return 'OneBot 未连接'
+  if (!b.onebotConnected) return snowlumaMode() ? 'SnowLuma 未连接' : 'OneBot 未连接'
   if (b.reportedOnline === true) return b.statusError ? 'QQ 连接异常（待核验）' : 'QQ 连接核验中'
   return 'QQ 状态未确认'
 }
@@ -327,9 +329,11 @@ function overviewCards(){
     ['QQ 官方连接', dot(b.onebotConnected) + (b.onebotConnected ? ' 本机通道已连接' : ' 本机通道未连接'), '腾讯官方 SDK 通道；上线状态以实际机器人连接为准'],
     ['官方机器人', dot(b.online === true) + ' ' + accountStatusText(b), state.backend?.appId ? 'AppID ' + esc(state.backend.appId) : '绑定后显示应用身份'],
   ] : [
-    ['OneBot 连接', (b.onebotConnected ? dot(true) + ' 已连接' : dot(false) + ' 未连接'), b.onebotUrl],
-    ['QQ 账号', dot(b.online === true) + ' ' + accountStatusText(b), esc(b.nickname || '') + (b.selfId ? (' · QQ ' + b.selfId) : '') + (b.probeCheckedAt ? (' · ' + new Date(b.probeCheckedAt).toLocaleTimeString('zh-CN',{hour12:false}) + ' 实际连接核验') : '') + (b.statusError ? ' · ' + esc(b.statusError) : '')],
-    ['NapCat 服务端口', b.napcatPort ? (dot(true) + ' 已监听') : (dot(false) + ' 未开放'), '端口 ' + (b.napcatPortNumber || '—')],
+    ['OneBot 连接', (b.onebotConnected ? dot(true) + ' 已连接' : dot(false) + ' 未连接'), esc(b.onebotUrl)],
+    ['QQ 账号', dot(b.online === true) + ' ' + (snowlumaMode() && !b.online ? '待核验' : accountStatusText(b)), esc(b.nickname || '') + (b.selfId && (!snowlumaMode() || b.online === true) ? (' · QQ ' + esc(b.selfId)) : '') + (b.probeCheckedAt ? (' · ' + new Date(b.probeCheckedAt).toLocaleTimeString('zh-CN',{hour12:false}) + ' 实际连接核验') : '') + (b.statusError ? ' · ' + esc(b.statusError) : '')],
+    snowlumaMode()
+      ? ['SnowLuma 管理面板', dot(state.backend.snowluma?.panelStatus === 'ready') + ' ' + snowlumaPanelLabel(), '<a href="#login">查看接入状态 →</a>']
+      : ['NapCat 服务端口', b.napcatPort ? (dot(true) + ' 已监听') : (dot(false) + ' 未开放'), '端口 ' + (b.napcatPortNumber || '—')],
   ]
   const cards = [...connectionCards,
     ['对话模型', esc(b.model || '—'), b.webSearch ? '联网搜索已启用' : '联网搜索未启用'],
@@ -384,7 +388,7 @@ function pageOverview(){
       '<button class="btn" data-act="summary"' + unavailableAttr('completeHistory', OFFICIAL_HISTORY_NOTE) + '>生成群聊报告</button>' +
       '<button class="btn" data-act="clear-alert">清除掉线提醒</button></div>' +
     '<details class="advanced-box"><summary>维护与定时指令</summary><div class="toolgroup advanced"><button class="btn" data-act="restart-bot">重启机器人</button>' +
-      (officialMode() ? '' : '<button class="btn" data-act="restart-napcat">重启 NapCat</button>') +
+      (officialMode() || snowlumaMode() ? '' : '<button class="btn" data-act="restart-napcat">重启 NapCat</button>') +
       '<button class="btn" data-act="daily-ping"' + unavailableAttr('proactive') + '>立即发定时指令 (@示例机器人)</button></div></details></div>' +
     quickCard +
     adminCard +
@@ -1338,12 +1342,65 @@ function restoreOpenDetails(list){
 }
 // ===== QQ 登录（换号/扫码）：登录态在 LLBot，这里只调它的接口 =====
 let qqPollTimer = null
+let snowlumaRestart = null
 function stopQqPoll(){ if (qqPollTimer) { clearInterval(qqPollTimer); qqPollTimer = null } }
 function qqMask(uin){ const s = String(uin || ''); return s ? s.slice(0, 4) + '***' + s.slice(-2) : '—' }
+function snowlumaPanelLabel(){
+  if (state?.bot?.statusError === '控制台未响应') return '状态暂不可读'
+  return ({
+    ready: '可访问',
+    unreachable: '暂不可访问',
+    unexpected: '端口返回异常',
+  })[state?.backend?.snowluma?.panelStatus] || '尚未检查'
+}
+function snowlumaStatusHTML(){
+  const bot = state?.bot || {}
+  const gateway = state?.backend?.snowluma || {}
+  const unknown = bot.statusError === '控制台未响应'
+  const online = bot.online === true && bot.probeVerified === true
+  const ws = bot.onebotConnected ? '已连接' : '未连接'
+  const account = online ? '已核验在线' : '待核验'
+  let hint = '连接后会自动更新状态。'
+  if (unknown) hint = 'Koukou 控制台暂未响应，请稍后刷新。'
+  else if (gateway.preview) hint = '当前为预览模式。请用桌面的「启动SnowLuma机器人」开启连接。'
+  else if (gateway.panelStatus === 'unreachable') hint = '本机面板暂不可访问。可再次运行桌面的「启动SnowLuma机器人」检查服务。'
+  else if (gateway.panelStatus === 'unexpected') hint = '5099 端口的响应与 SnowLuma 面板不符，请检查端口占用。'
+  else if (!bot.onebotConnected) hint = '请在 SnowLuma 面板完成首次设置并接入已登录的 QQ。若已接入，请核对 Universal WebSocket 地址和连接令牌。'
+  else if (!online) hint = 'OneBot 已连接，正在等待 QQ 账号核验。请在 SnowLuma 面板确认 QQ 的会话状态。'
+  return `<dl class="snowluma-status">
+    <div><dt>SnowLuma 面板</dt><dd>${snowlumaPanelLabel()}</dd></div>
+    <div><dt>OneBot WebSocket</dt><dd>${unknown ? '状态暂不可读' : ws}</dd><small>${esc(bot.onebotUrl || '—')}</small></div>
+    <div><dt>QQ 账号</dt><dd>${unknown ? '状态暂不可读' : account}${online && bot.selfId ? ' · ' + esc(bot.selfId) : ''}</dd></div>
+  </dl><p class="note">${hint}</p>${gateway.restartNeeded ? '<p class="note"><strong>连接设置已保存，重启机器人后生效。</strong> 上面显示的是本次启动使用的地址。</p>' : ''}`
+}
+function paintSnowlumaStatus(){
+  const box = document.getElementById('snowlumaStatus')
+  if (!box) return
+  const html = snowlumaStatusHTML()
+  if (box.dataset.view === html) return
+  box.innerHTML = html
+  box.dataset.view = html
+}
 function pageLogin(){
-  const snowluma = '<section class="card" id="snowlumaConnection"><h2>SnowLuma / OneBot接入</h2><p class="note">SnowLuma兼容OneBot v11，复用人格、表情包、记忆和插件。它是第三方QQ客户端接入，不是腾讯官方接口，也不能保证避免检测。首次条款、隐私确认和QQ登录请自行在SnowLuma完成。</p><div class="flexbar"><a class="btn" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开本机SnowLuma</a><a class="btn" href="https://snowluma.github.io/en/docs/guide/configuration" target="_blank" rel="noreferrer noopener">连接配置说明</a></div>' + (officialMode() ? '<p class="note">当前仍是独立官方实例。SnowLuma请用另一个OneBot数据目录，不能把OpenID当成QQ号迁移。</p>' : configForm(['ONEBOT_IMPLEMENTATION','ONEBOT_WS_URL','ONEBOT_ACCESS_TOKEN'],'SnowLuma使用Universal WebSocket与相同的连接令牌；保存后重启。',{scope:'snowluma'})) + '</section>'
-  if (officialMode()) return '<h1>QQ 官方连接</h1>' + officialConnectionCard() + snowluma + officialCapabilityBanner()
-  if (state?.backend?.implementation === 'snowluma') return '<h1>SnowLuma连接</h1>' + snowluma + '<p class="note">QQ登录和进程接入由SnowLuma管理，本控制台不调用NapCat/LLBot的登录或重启接口。</p>'
+  if (officialMode()) return '<h1>QQ 官方连接</h1>' + officialConnectionCard()
+    + '<section class="card" id="snowlumaConnection"><h2>SnowLuma / OneBot接入</h2><p class="note">SnowLuma 使用独立的 OneBot 实例和 QQ 号。请在 SnowLuma 面板完成首次设置和 QQ 登录。</p><div class="flexbar"><a class="btn" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开本机SnowLuma</a><a class="btn" href="https://snowluma.github.io/en/docs/guide/configuration" target="_blank" rel="noreferrer noopener">连接配置说明</a></div></section>'
+    + officialCapabilityBanner()
+  if (snowlumaMode()) return `<h1>SnowLuma连接</h1>
+    <section class="card">
+      <h2>接入状态</h2>
+      <div id="snowlumaStatus" aria-live="polite">${snowlumaStatusHTML()}</div>
+      <div class="flexbar">
+        <a class="btn primary" href="http://127.0.0.1:5099/" target="_blank" rel="noreferrer noopener">打开 SnowLuma 面板</a>
+        <button class="btn" id="snowlumaRefresh">刷新状态</button>
+        <a class="btn" href="#humanize">回复行为</a>
+      </div>
+    </section>
+    <details class="card">
+      <summary>OneBot 连接设置</summary>
+      <p class="note">默认使用本机 Universal WebSocket。地址与令牌须和 SnowLuma 的网络配置一致。</p>
+      ${configForm(['ONEBOT_WS_URL','ONEBOT_ACCESS_TOKEN'],'保存后可在本页重启机器人；QQ 登录由 SnowLuma 面板管理。',{scope:'snowluma'})}
+      ${state?.backend?.snowluma?.preview ? '' : '<div class="flexbar"><button class="btn" data-act="restart-bot">重启机器人</button></div>'}
+    </details>`
   return `<section class="card"><h2>当前 QQ 账号</h2>
     <p class="mut">真正登录的是 LLBot（LuckyLillia）。换号会让机器人短暂离线，重新登录成功后自动恢复收消息。</p>
     <div id="qqLoginBody" class="mut">正在读取…</div>
@@ -1460,7 +1517,12 @@ async function bind(){
   refreshSummaryControls()
   bindOfficialConnection()
   const checkUpdate=document.getElementById('checkUpdate');if(checkUpdate)checkUpdate.onclick=()=>refreshUpdates(true)
-  if (page === 'login' && !officialMode()) {
+  const snowlumaRefresh = document.getElementById('snowlumaRefresh')
+  if (snowlumaRefresh) snowlumaRefresh.onclick = async () => {
+    snowlumaRefresh.disabled = true
+    try { await refreshStateUI() } finally { snowlumaRefresh.disabled = false }
+  }
+  if (page === 'login' && !officialMode() && !snowlumaMode()) {
     loadQqLogin()
     const refresh = document.getElementById('qqRefresh')
     if (refresh) refresh.onclick = () => loadQqLogin()
@@ -1964,13 +2026,23 @@ async function bind(){
     if (capability && !protocolAllows(capability)) { toast('官方通道暂不支持此操作', true); return }
     if (act === 'summary') { await doSummary(); return }
     const prompts = {
-      'restart-bot': ['重启机器人？', '机器人会短暂离线，然后由计划任务重新启动。', '重启'],
+      'restart-bot': ['重启机器人？', snowlumaMode() ? 'Koukou 会短暂离线，重新加载连接设置。' : '机器人会短暂离线，然后由计划任务重新启动。', '重启'],
       'restart-napcat': ['重启 NapCat？', 'QQ 连接会中断一会儿，机器人在恢复连接后继续工作。', '重启'],
       'daily-ping': ['立即发送定时指令？', '这会立刻以机器人身份发送 @示例机器人 指令。', '发送'],
     }
     if (prompts[act] && !await ask(...prompts[act])) return
     b.disabled = true
-    try { const r = await api('/api/action/' + act, {}); toast('已执行：' + act + (r.needRestart ? '（需重启）' : '')) }
+    try {
+      const startedAt = state?.startedAt
+      const restartSnowluma = act === 'restart-bot' && snowlumaMode()
+      const r = await api('/api/action/' + act, {})
+      if (restartSnowluma) {
+        snowlumaRestart = { startedAt, expires: Date.now() + 45000 }
+        toast('正在重启机器人，恢复后将自动刷新页面')
+        return
+      }
+      toast('已执行：' + act + (r.needRestart ? '（需重启）' : ''))
+    }
     catch(e){ toast('失败：' + e.message, true) }
     b.disabled = false
   })
@@ -2781,7 +2853,7 @@ let personaCache = {}
 let appendixText = ''
 async function load(){
   try {
-    const [s, c, p, cfg, groups, friends, cc, models, stk] = await Promise.all([api('/api/state'), api('/api/chats'), api('/api/personas'), api('/api/config'), api('/api/groups').catch(() => ({items:[]})), api('/api/friends').catch(() => ({items:[]})), api('/api/custom-commands').catch(()=>({items:[]})), api('/api/models').catch(()=>({})), api('/api/stickers').catch(()=>({items:[]}))])
+    const [s, c, p, cfg, groups, friends, cc, models, stk] = await Promise.all([api(statePath()), api('/api/chats'), api('/api/personas'), api('/api/config'), api('/api/groups').catch(() => ({items:[]})), api('/api/friends').catch(() => ({items:[]})), api('/api/custom-commands').catch(()=>({items:[]})), api('/api/models').catch(()=>({})), api('/api/stickers').catch(()=>({items:[]}))])
     state = s; chats = c.items; personas = p.items; activePersona = p.active; configItems = cfg.items
     joinedGroups = groups.items || []
     friendList = friends.items || []
@@ -2807,6 +2879,7 @@ async function load(){
     tasksInfo = await api('/api/tasks').catch(function(){ return null })
     metricsInfo = (await api('/api/metrics?days=' + metricsRange).catch(function(){ return { items: [] } })).items || []
     updateSideStatus(s.bot)
+    renderNav()
     // 预取人格内容与附加说明
     for (const item of personas) {
       if (personaCache[item.name] === undefined) {
@@ -2840,9 +2913,14 @@ async function refreshStateUI() {
   if (refreshingState) return
   refreshingState = true
   try {
-    state = await api('/api/state')
+    state = await api(statePath())
+    if (snowlumaRestart && state.startedAt && state.startedAt !== snowlumaRestart.startedAt) {
+      window.location.reload()
+      return
+    }
     updateSideStatus(state.bot)
     if (officialMode() && ['overview','login'].includes(page)) refreshOfficialConnection()
+    if (page === 'login' && snowlumaMode()) paintSnowlumaStatus()
     if(page==='chats')refreshSummaryControls()
     if (page === 'commands') { const r=await api('/api/custom-commands'); CommandCenterUI.updateDiagnostics(r.poke) }
     if (page === 'overview') {
@@ -2859,8 +2937,16 @@ async function refreshStateUI() {
   } catch(e) {
     state = { ...state, bot:{ ...state?.bot, online:false, connected:false, onebotConnected:false, qqOnline:null, statusError:'控制台未响应' } }
     updateSideStatus(state.bot)
+    if (page === 'login' && snowlumaMode()) paintSnowlumaStatus()
     if (page === 'overview') render()
-  } finally { refreshingState = false }
+  } finally {
+    if (snowlumaRestart && Date.now() > snowlumaRestart.expires) {
+      snowlumaRestart = null
+      document.querySelectorAll('[data-act="restart-bot"]').forEach(button => { button.disabled = false })
+      toast('还未确认机器人重启完成，请检查运行日志', true)
+    }
+    refreshingState = false
+  }
 }
 // 表情包页：新收录的图自动出现；有未保存的编辑时不打断，只提示一次
 let refreshingStickers = false, stickerPending = false, stickerNotified = false, stickerControlsDirty=false

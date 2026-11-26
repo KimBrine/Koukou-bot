@@ -22,7 +22,7 @@ ONEBOT_WS_URL=ws://127.0.0.1:3012/
 ONEBOT_ACCESS_TOKEN=<与SnowLuma配置一致的私有令牌>
 ```
 
-在“QQ登录”页可打开本机SnowLuma，并编辑OneBot连接字段；连接字段保存后重启该独立实例。SnowLuma模式不调用NapCat/LLBot登录管理接口。首次接入后应核对账号与版本，再逐项验收真实发送，不自动向群里发送测试消息。
+在“SnowLuma 接入”页可以分别查看本机面板、OneBot WebSocket 和 QQ 账号。面板可访问后，请在其中完成首次设置并接入已登录的 QQ。WebSocket 连通后，工作台还会核验 QQ 账号状态。编辑“OneBot 连接设置”后，在本页重启机器人以应用地址和令牌。首次接入请核对显示的账号，再逐项验证需要的功能。
 
 ## 手动开关
 

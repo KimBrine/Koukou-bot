@@ -262,6 +262,11 @@ details.card[open] > summary { padding-bottom: 16px; border-bottom: 1px solid va
 .official-connect{border-color:var(--accent,#56d8c3);margin:16px 0}
 .official-connect .section-head{align-items:flex-start;gap:12px;flex-wrap:wrap}
 .official-connect .flexbar .primary{min-height:46px}
+.snowluma-status{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px;margin:14px 0}
+.snowluma-status div{padding:12px;border:1px solid var(--border,#30465f);border-radius:10px}
+.snowluma-status dt,.snowluma-status small{color:var(--muted);font-size:12px}
+.snowluma-status dd{font-weight:700;margin:4px 0 0}
+.snowluma-status small{overflow-wrap:anywhere}
 .official-qr{margin:18px 0;max-width:360px}
 .official-qr img{display:block;width:320px;max-width:100%;height:auto;padding:10px;background:#fff;border-radius:12px;image-rendering:pixelated}
 .official-qr figcaption{font-size:13px;color:var(--muted,#9aabc0);line-height:1.6;margin-top:8px}

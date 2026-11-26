@@ -128,3 +128,34 @@ class BehaviorSettingsTests(unittest.TestCase):
         for patch in [{'TYPING_STATUS_ENABLED':'1'},{'ONEBOT_WS_URL':'ws://127.0.0.1:3012/'},{'ONEBOT_ACCESS_TOKEN':'fixture-private-token'}]:
             with self.assertRaises(ValueError):self.admin.set_config_batch({'patch':patch})
         self.assertFalse(self.config.env_file.exists())
+
+
+class SnowLumaConsoleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_settings_do_not_replace_the_active_connection_status(self):
+        from unittest.mock import AsyncMock, patch
+        from koukou.admin import Admin
+        from koukou.memory import Memory, LongMemory
+        from koukou.onebot import OneBot
+        from koukou.plugins import PluginManager
+
+        with tempfile.TemporaryDirectory() as root:
+            active_url = 'ws://127.0.0.1:3012/?access_token=example'
+            config = Config(root, environ={})
+            config.save({'ONEBOT_IMPLEMENTATION': 'snowluma', 'ONEBOT_WS_URL': active_url})
+            admin = Admin(config, PluginManager(root), Memory(config.data_dir), LongMemory(config.data_dir, None),
+                          onebot=OneBot(active_url))
+            with self.assertRaisesRegex(ValueError, 'ws://'):
+                admin.set_config_batch({'patch': {'ONEBOT_WS_URL': 'http://localhost:3013/'}})
+            admin.set_config_batch({'patch': {'ONEBOT_WS_URL': 'ws://127.0.0.1:3013/',
+                                              'ONEBOT_IMPLEMENTATION': 'auto'}})
+            with patch('koukou.admin.snowluma_panel_status', new=AsyncMock(return_value='ready')) as probe:
+                self.assertIsNone((await admin.state({}))['backend']['snowluma']['panelStatus'])
+                probe.assert_not_awaited()
+                state = await admin.state({'connection': '1'})
+                probe.assert_awaited_once()
+            self.assertEqual(state['backend']['implementation'], 'snowluma')
+            self.assertEqual(state['backend']['snowluma']['panelStatus'], 'ready')
+            self.assertTrue(state['backend']['snowluma']['restartNeeded'])
+            self.assertEqual(state['bot']['onebotUrl'], 'ws://127.0.0.1:3012/')
+            with self.assertRaisesRegex(ValueError, 'SnowLuma'):
+                admin.actions['restart-napcat']({})
