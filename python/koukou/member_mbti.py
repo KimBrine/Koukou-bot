@@ -39,7 +39,8 @@ PRIVATE_QUOTE = re.compile(r'验证码|身份证|银行卡|住址|收货地址|�
 @dataclass(frozen=True)
 class Evidence:
     text: str
-    quote: str = ''
+    quote: str
+    sent_at: float
 
 
 def request_target(text):
@@ -103,9 +104,9 @@ def evidence_rows(rows, user, start, end, before_id):
         quote = original if (text == original and 6 <= len(original) <= 120
                              and not row.get('forwards') and not PRIVATE_QUOTE.search(original)
                              and '[凭据]' not in original and not re.search(r'[\r\n\[\]]', original)) else ''
-        eligible[identifier] = (at, Evidence(text[:320], quote))
+        eligible[identifier] = Evidence(text[:320], quote, at)
     unique = {}
-    for _, item in sorted(eligible.values(), key=lambda value: (value[0], value[1].text)):
+    for item in sorted(eligible.values(), key=lambda item: (item.sent_at, item.text)):
         unique.setdefault(item.text.casefold(), item)
     return list(unique.values())
 
@@ -146,10 +147,10 @@ def read_guess(raw, evidence=()):
             index, comment = item['index'], observation(item['comment'], 45)
             if type(index) is not int or not 1 <= index <= len(evidence) or index in seen or not comment:
                 continue
-            original = evidence[index-1].quote
-            if not original:
+            entry = evidence[index-1]
+            if not entry.quote:
                 continue
-            quotes[letter] = (original, comment)
+            quotes[letter] = (entry, comment)
             seen.add(index)
             if len(quotes) == len(kind):
                 break
@@ -250,8 +251,9 @@ class MemberMbti:
         for index, letter in enumerate(kind, 1):
             heading = f'{index}. {letter}（{DIMENSION_NAMES[letter]}）'
             if letter in quotes:
-                original, comment = quotes[letter]
-                entries.append(f'{heading}\n「{original}」\n{comment}。')
+                entry, comment = quotes[letter]
+                sent = datetime.fromtimestamp(entry.sent_at, CHINA).strftime('%m月%d日 %H:%M')
+                entries.append(f'{heading}\n“{entry.quote}” （发送于{sent}）\n{comment}。')
             else:
                 entries.append(f'{heading}\n暂无能支持这一倾向的合适原话。')
         return reply + '\n\n💬 群员圣经\n' + '\n\n'.join(entries)

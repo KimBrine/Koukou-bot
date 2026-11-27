@@ -70,8 +70,9 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             '今天的进度像下棋，走一步要想三步。',
             '能画张图说清的问题，我就先不写五页文档。',
         ]
-        captured = [{'id': str(i), 'time': before-60+i, 'userId': '7', 'text': text}
-                    for i, text in enumerate(safe, 1)]
+        offsets = (86460, 86400, 60, 59, 58, 57)
+        captured = [{'id': str(i), 'time': before-offset, 'userId': '7', 'text': text}
+                    for i, (offset, text) in enumerate(zip(offsets, safe), 1)]
         captured += [
             {'id': 'redacted', 'time': before-10, 'userId': '7', 'text': '这个链接 https://example.invalid/secret 给你看'},
             {'id': 'private', 'time': before-9, 'userId': '7', 'text': '我刚才的验证码是八个九'},
@@ -105,8 +106,10 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         answer = await checker.infer(100, '7', before_id='command', before_time=before,
                                      current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertIn('💬 群员圣经', answer)
-        for index, (label, text) in enumerate(zip(('I（内向）','N（直觉）','T（思考）','P（知觉）'), safe), 1):
-            self.assertIn(f'{index}. {label}\n「{text}」', answer)
+        labels = ('I（内向）','N（直觉）','T（思考）','P（知觉）')
+        times = ('12月31日 23:59', '01月01日 00:00', '01月01日 23:59', '01月01日 23:59')
+        for index, (label, text, sent) in enumerate(zip(labels, safe, times), 1):
+            self.assertIn(f'{index}. {label}\n“{text}” （发送于{sent}）', answer)
         self.assertIn('依赖可检验的依据。', answer)
         self.assertNotIn(safe[4], answer)
         self.assertNotIn('验证码', answer)
