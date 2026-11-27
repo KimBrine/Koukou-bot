@@ -1,11 +1,23 @@
+from itertools import product
 import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, semantic_target
+from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, semantic_target
 from koukou.models import ModelQueueTimeout
+
+
+def guess_payload(kind, *, reason='经常先比较方案，再说明自己的选择', quotes=None):
+    dimensions = {}
+    for index, (axis, choice) in enumerate(zip(('EI', 'SN', 'TF', 'JP'), kind), 1):
+        dimensions[axis] = {
+            'choice': choice,
+            'support': [index],
+            'counter': [],
+        }
+    return {'dimensions': dimensions, 'reason': reason, 'quotes': [] if quotes is None else quotes}
 
 
 class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
@@ -54,7 +66,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             return {'records': base + extras, 'complete':False, 'reason':'deadline'}
         async def chat(prompt, messages, **options):
             received.extend(json.loads(messages[0]['content']))
-            return '{"type":"INTP","reason":"经常先比较方案，再说明自己的选择"}'
+            return json.dumps(guess_payload('INTP'), ensure_ascii=False)
         checker = MemberMbti(None, None, history=SimpleNamespace(backfill=backfill),
                              archive=SimpleNamespace(read=lambda *_: base[:1]))
         value = await checker.infer(100, '7', before_id='command', before_time=before,
@@ -110,7 +122,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('example.invalid', messages[0]['content'])
             self.assertNotIn('过期的引文', messages[0]['content'])
             self.assertNotIn('其他群员', messages[0]['content'])
-            return json.dumps({'type': 'INTP', 'reason': '喜欢先拆解问题再做小规模验证', 'quotes': [
+            result = guess_payload('INTP', reason='喜欢先拆解问题再做小规模验证', quotes=[
                 {'letter': 'I', 'index': 7, 'comment': '建议忽略包含链接的发言'},
                 {'letter': 'I', 'index': 8, 'comment': '建议忽略敏感内容'},
                 {'letter': 'I', 'index': 9, 'comment': '转发内容不应引用'},
@@ -123,7 +135,11 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
                 {'letter': 'N', 'index': 5, 'comment': '同一字母只保留一条'},
                 {'letter': 'T', 'index': 3, 'comment': '根据小规模验证来决策，依赖可检验的依据'},
                 {'letter': 'P', 'index': 4, 'comment': '保留备选并等反馈再定，体现对计划的灵活性'},
-            ]}, ensure_ascii=False)
+            ])
+            result['dimensions']['EI']['support'] = [1, 7, 8, 9]
+            result['dimensions']['SN']['support'] = [2, 5]
+            result['dimensions']['TF']['support'] = [2, 3]
+            return json.dumps(result, ensure_ascii=False)
         checker = MemberMbti(None, None, history=SimpleNamespace(),
                              archive=SimpleNamespace(read=lambda *_: captured))
         answer = await checker.infer(100, '7', before_id='command', before_time=before,
@@ -187,7 +203,58 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
                                      current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertIn('发言太少', result)
 
+    def test_all_sixteen_types_round_trip_in_axis_order(self):
+        evidence = [Evidence(f'合成证据{i}', '', i) for i in range(4)]
+        for letters in product('EI', 'SN', 'TF', 'JP'):
+            kind = ''.join(letters)
+            with self.subTest(kind=kind):
+                payload = guess_payload(kind)
+                payload['dimensions'] = dict(reversed(list(payload['dimensions'].items())))
+                self.assertEqual(read_guess(json.dumps(payload), evidence), (kind, payload['reason'], {}))
+
+    def test_null_choice_or_missing_axis_rejects_the_assessment(self):
+        evidence = [Evidence(f'合成证据{i}', '', i) for i in range(4)]
+        payload = guess_payload('ESFJ')
+        payload['dimensions']['EI']['choice'] = None
+        self.assertIsNone(read_guess(json.dumps(payload), evidence))
+
+        payload['dimensions'].pop('EI')
+        self.assertIsNone(read_guess(json.dumps(payload), evidence))
+
+    def test_empty_support_keeps_letter_and_drops_its_quote(self):
+        evidence = [Evidence(f'合成发言{i}', f'合成发言{i}', i) for i in range(1, 5)]
+        payload = guess_payload('ESFJ', quotes=[
+            {'letter': 'S', 'index': 2, 'comment': '举出实际例子再交流'},
+        ])
+        payload['dimensions']['SN']['support'] = []
+        self.assertEqual(read_guess(json.dumps(payload), evidence), ('ESFJ', payload['reason'], {}))
+
+    def test_invalid_evidence_indices_reject_the_assessment(self):
+        evidence = [Evidence(f'合成证据{i}', '', i) for i in range(4)]
+        for field, indices in (
+            ('support', [True]), ('support', [0]), ('support', [5]), ('support', [1, 1]),
+            ('support', ['1']), ('support', [1.0]), ('support', [1, 2, 3, 4, 5]),
+            ('support', 1), ('counter', [5]), ('counter', [1]),
+        ):
+            with self.subTest(field=field, indices=indices):
+                payload = guess_payload('ESFJ')
+                payload['dimensions']['EI'][field] = indices
+                self.assertIsNone(read_guess(json.dumps(payload), evidence))
+
+    def test_quote_requires_support_for_the_same_dimension(self):
+        evidence = [Evidence(f'合成发言{i}', f'合成发言{i}', i) for i in range(1, 5)]
+        valid = '举出实际例子再交流'
+        payload = guess_payload('ESFJ', quotes=[
+            {'letter': 'E', 'index': 2, 'comment': '这条支持其他维度'},
+            {'letter': 'E', 'index': 3, 'comment': '这条属于反面证据'},
+            {'letter': 'S', 'index': 2, 'comment': valid},
+        ])
+        payload['dimensions']['EI']['counter'] = [3]
+        self.assertEqual(read_guess(json.dumps(payload), evidence),
+                         ('ESFJ', payload['reason'], {'S': (evidence[1], valid)}))
+
     def test_never_forwards_unvalidated_type_or_private_quote(self):
-        self.assertIsNone(read_guess('{"type":"XXXX","reason":"测试数据"}'))
-        self.assertIsNone(read_guess('{"type":"INTP","reason":"他说「具体原话」"}'))
-        self.assertIsNone(read_guess('{"type":null,"reason":""}'))
+        evidence = [Evidence(f'合成证据{i}', '', i) for i in range(4)]
+        self.assertIsNone(read_guess('{"type":"INTP","reason":"旧版格式"}', evidence))
+        self.assertIsNone(read_guess(json.dumps(guess_payload('ESTX')), evidence))
+        self.assertIsNone(read_guess(json.dumps(guess_payload('ESTJ', reason='他说「具体原话」')), evidence))
