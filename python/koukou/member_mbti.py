@@ -76,7 +76,7 @@ def request_target(text):
     if report:
         return True, (report['target'] or '').strip()
     ask = re.fullmatch(
-        REQUEST_PREFIX + rf'(?:总结|概括|归纳|分析|推测)\s*(?:一下|下)?\s*(?P<target>.*?)\s*{SUMMARY_LABEL}',
+        REQUEST_PREFIX + rf'(?:生成|做|写|出|总结|概括|归纳|分析|推测)\s*(?:一下|一猜|一份|一篇|一个|下)?\s*(?P<target>.*?)\s*{SUMMARY_LABEL}',
         value, re.I,
     )
     if not ask and re.search(r'(?<![a-z])mbti(?![a-z])', value, re.I):

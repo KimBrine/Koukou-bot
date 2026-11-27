@@ -526,7 +526,8 @@ class Bot:
         elif target in {'我', '本人', '自己', '我自己'}:
             sender = event.get('sender') or {}
             return str(event['user_id']), sender.get('card') or sender.get('nickname') or '你'
-        elif target in {'', '他', '她', '这位', '这人', '这位群友', '引用这位', '这条消息的作者'}:
+        elif target in {'', '他', '她', '这位', '这人', '这位群友', '引用这位', '这条消息的作者',
+                        '引用消息人', '引用的人', '引用的那位', '消息作者', '被引用的人', '前面引用的那位'}:
             uid = str(quote.get('user_id') or (quote.get('sender') or {}).get('user_id') or '') if quote else ''
         elif re.fullmatch(r'(?:qq\s*)?[1-9]\d{4,14}', target, re.I):
             uid = re.sub(r'^qq\s*', '', target, flags=re.I)

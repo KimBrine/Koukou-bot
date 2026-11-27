@@ -36,6 +36,8 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request_target('那个卖书的的MBTI'), (True, '那个卖书的'))
         self.assertEqual(request_target('小组长是啥 MBTI？'), (True, '小组长'))
         self.assertEqual(request_target('生成我的MBTI报告'), (True, '我'))
+        self.assertEqual(request_target('生成 [@110011] 的MBTI'), (True, '[@110011]'))
+        self.assertEqual(request_target('做一份 [@110011] 的 MBTI'), (True, '[@110011]'))
         self.assertEqual(request_target('推算 [@110011] 的MBTI'), (True, '[@110011]'))
         self.assertEqual(request_target('帮我测算一下自己的 MBTI'), (True, '自己'))
         self.assertEqual(request_target('请生成一份 [@110011] 的 MBTI 分析报告'), (True, '[@110011]'))

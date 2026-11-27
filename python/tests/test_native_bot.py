@@ -49,6 +49,20 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output[0].endswith("被截断。"))
         self.assertEqual(len(self.memory.get("g200000002")), 2)
 
+    async def test_quoted_reference_mbti_targets_quote_author(self):
+        from types import SimpleNamespace
+        target = 200000099
+        async def api(action, params):
+            self.assertEqual(action, 'get_group_member_info')
+            self.assertEqual(params, {'group_id': 200000002, 'user_id': target})
+            return {'user_id': target, 'group_id': 200000002, 'card': '甲同学'}
+        self.bot.onebot.api = api
+        event = self.event(id=1)
+        quote = {'user_id': target, 'group_id': 200000002, 'sender': {'card': '甲同学'}}
+        for label in ('引用消息人', '引用的人'):
+            member = await self.bot.resolve_mbti_member(event, SimpleNamespace(mentions=[]), label, quote)
+            self.assertEqual(member, (str(target), '甲同学'))
+
     async def test_group_addressed_mbti_uses_verified_target(self):
         from types import SimpleNamespace
         caller, target = 200000011, 200000099
