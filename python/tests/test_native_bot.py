@@ -63,17 +63,31 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             return '我会猜 INTP。（娱乐猜测）'
         self.bot.onebot.api = api
         self.bot.member_mbti = SimpleNamespace(infer=infer)
+        for message_id, (verb, subject) in enumerate([
+            ('帮我猜下', '的 MBTI'), ('总结一下', '的人格'), ('总结一下', '的MBTI')
+        ], 1):
+            event = self.event(id=message_id)
+            event['message'] = [
+                {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
+                {'type':'text', 'data':{'text':verb}},
+                {'type':'at', 'data':{'qq':str(target)}},
+                {'type':'text', 'data':{'text':subject}},
+            ]
+            self.assertEqual(event['user_id'], caller)
+            await self.bot.handle(event)
+        self.assertEqual(queried, [(200000002, str(target))] * 3)
+        self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 3)
+
+    async def test_group_mbti_without_member_asks_instead_of_guessing(self):
         event = self.event()
         event['message'] = [
             {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
-            {'type':'text', 'data':{'text':'帮我猜下'}},
-            {'type':'at', 'data':{'qq':str(target)}},
-            {'type':'text', 'data':{'text':'的 MBTI'}},
+            {'type':'text', 'data':{'text':'总结人格'}},
         ]
-        self.assertEqual(event['user_id'], caller)
         await self.bot.handle(event)
-        self.assertEqual(queried, [(200000002, str(target))])
-        self.assertIn('甲同学：我会猜 INTP', self.output[0])
+        self.assertFalse(self.calls)
+        self.assertEqual(len(self.output), 1)
+        self.assertIn('没法确定是哪位群员', self.output[0])
 
     async def test_busy_group_context_does_not_force_three_bubbles(self):
         previous = "之前的讨论用于理解背景。"

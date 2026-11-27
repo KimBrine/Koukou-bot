@@ -11,7 +11,14 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request_target('帮我猜下 [@110011] 的 MBTI'), (True, '[@110011]'))
         self.assertEqual(request_target('你觉得小洁的MBTI是什么？'), (True, '小洁'))
         self.assertEqual(request_target('帮我推测一下我的MBTI'), (True, '我'))
-        for text in ('MBTI 是什么梗', '别猜我的MBTI', '/mbti 110011', '/Q 分析 MBTI'):
+        self.assertEqual(request_target('总结一下 [@110011] 的人格'), (True, '[@110011]'))
+        self.assertEqual(request_target('总结 MBTI'), (True, ''))
+        self.assertEqual(request_target('能不能总结一下别离的性格特点？'), (True, '别离'))
+        self.assertEqual(request_target('帮我概括下本人的 MBTI 类型'), (True, '本人'))
+        self.assertEqual(request_target('帮我分析一下我自己的人格'), (True, '我自己'))
+        for text in ('MBTI 是什么梗', '别猜我的MBTI', '/mbti 110011', '/Q 分析 MBTI',
+                     '别总结我的人格', '总结一下群里聊了什么', '总结一下 MBTI 理论的由来',
+                     '总结一下人格设定'):
             self.assertFalse(request_target(text)[0])
 
     async def test_recency_author_filter_dedup_and_redaction(self):
@@ -25,6 +32,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             {'id':'other', 'time':before-1, 'userId':'8', 'text':'无关成员内容'},
             {'id':'command', 'time':before-1, 'userId':'7', 'text':'这条请求不能作为发言证据'},
             {'id':'image', 'time':before-1, 'userId':'7', 'text':'[图片][合并聊天记录]'},
+            {'id':'alias', 'time':before-1, 'userId':'7', 'text':'总结一下 [@25] 的人格'},
         ]
         async def backfill(group, start, end, **limits):
             self.assertEqual((group, start, end), (100, before-259200, before))
