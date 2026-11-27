@@ -76,6 +76,19 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         result = await SummaryHistory(protocol, pause=no_pause).backfill(100, 100, 130)
         self.assertFalse(result['complete']); self.assertEqual(result['reason'], 'api_failed')
 
+    async def test_interactive_timeout_preserves_fetched_pages(self):
+        class Protocol:
+            self_id = '10'; timeline = Timeline()
+            async def api(self, action, params, **options):
+                if 'message_id' in params:
+                    await asyncio.Event().wait()
+                return {'messages': [message(3, 120), message(2, 110)]}
+        history = SummaryHistory(Protocol(), pause=no_pause, snowluma=True)
+        result = await asyncio.wait_for(history.backfill(100, 100, 130, interactive_timeout=.03), .5)
+        self.assertEqual((result['reason'], result['pages'], result['rounds']), ('deadline', 1, 1))
+        self.assertEqual({row['id'] for row in result['records']}, {'2', '3'})
+        self.assertFalse(result['complete'])
+
     async def test_current_page_read_timeout_recovers_without_duplication(self):
         attempts = [0]
         class Protocol:

@@ -1,8 +1,9 @@
 import json
 from types import SimpleNamespace
 import unittest
+from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import MemberMbti, request_target, read_guess
+from koukou.member_mbti import HISTORY_TIMEOUT, MemberMbti, request_target, read_guess
 
 
 class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
@@ -27,7 +28,8 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         ]
         async def backfill(group, start, end, **limits):
             self.assertEqual((group, start, end), (100, before-259200, before))
-            return {'records': base + extras, 'complete':False}
+            self.assertEqual(limits['interactive_timeout'], HISTORY_TIMEOUT)
+            return {'records': base + extras, 'complete':False, 'reason':'deadline'}
         async def chat(prompt, messages, **options):
             received.extend(json.loads(messages[0]['content']))
             return '{"type":"INTP","reason":"经常先比较方案，再说明自己的选择"}'
@@ -40,6 +42,21 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('能查到的发言', value)
         self.assertIn('INTP', value)
         self.assertIn('娱乐猜测', value)
+
+    async def test_sufficient_archive_skips_qq_and_reports_model_disconnect(self):
+        before = 1767283200
+        captured = [{'id': str(i), 'time': before-i, 'userId': '7',
+                     'text': f'我会先比较这几种不同的方案，然后解释原因{i}'} for i in range(1, 7)]
+        async def backfill(*args, **kwargs):
+            self.fail('Sufficient local evidence should bypass QQ history')
+        async def chat(prompt, messages, **options):
+            self.assertEqual(len(json.loads(messages[0]['content'])), 6)
+            raise ServerDisconnectedError()
+        checker = MemberMbti(None, None, history=SimpleNamespace(backfill=backfill),
+                             archive=SimpleNamespace(read=lambda *_: captured))
+        result = await checker.infer(100, '7', before_id='command', before_time=before,
+                                     current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertIn('模型没能完成猜测', result)
 
     async def test_insufficient_evidence_never_calls_the_model(self):
         async def backfill(*args, **kwargs):

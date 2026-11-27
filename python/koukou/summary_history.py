@@ -170,9 +170,14 @@ class SummaryHistory:
                 return result('connection_changed')
             return result('api_failed')
 
-    async def backfill(self, group, start, end, count=300, include_self=False, *, max_pages=None):
+    async def backfill(self, group, start, end, count=300, include_self=False, *, max_pages=None,
+                       interactive_timeout=None):
+        """Use a single bounded sweep for interactive callers and retain readable pages on expiry."""
         items, pages, reached, failed, complete = {}, 0, False, False, False
         retries, recoveries, restarts, stable, rounds = 0, 0, 0, 0, 0
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + interactive_timeout if interactive_timeout is not None else None
+        last_round = 1 if deadline is not None else 5
         cursor_key = 'message_id' if self.snowluma else 'message_seq'
         reverse_key = 'reverse_order' if self.snowluma else 'reverseOrder'
         head, head_page = None, None
@@ -196,14 +201,15 @@ class SummaryHistory:
                 params[cursor_key] = int(seq)
             if reverse:
                 params[reverse_key] = True
-            try:
-                data = await self.onebot.api('get_group_msg_history', params, timeout=60)
-            except Exception as error:
-                transient = isinstance(error, TimeoutError) or bool(re.search('timeout|超时|ECONNRESET|temporary', str(error), re.I))
-                if not transient or retries >= 3:
-                    raise
-                retries += 1; await self.pause(.7); active()
-                data = await self.onebot.api('get_group_msg_history', params, timeout=60)
+            async with asyncio.timeout_at(deadline):
+                try:
+                    data = await self.onebot.api('get_group_msg_history', params, timeout=60)
+                except Exception as error:
+                    transient = isinstance(error, TimeoutError) or bool(re.search('timeout|超时|ECONNRESET|temporary', str(error), re.I))
+                    if not transient or retries >= 3:
+                        raise
+                    retries += 1; await self.pause(.7); active()
+                    data = await self.onebot.api('get_group_msg_history', params, timeout=60)
             active()
             if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
                 raise ValueError('QQ历史接口返回格式无效')
@@ -243,7 +249,7 @@ class SummaryHistory:
                     items[id] = message
                     new += start <= float(message.get('time') or 0) < end
             return new
-        for round in range(1, 6):
+        for round in range(1, last_round+1):
             if max_pages is not None and pages >= max_pages:
                 break
             rounds = round
@@ -285,7 +291,7 @@ class SummaryHistory:
                 if next_seq is None or self.snowluma and not int(next_seq) or str(next_seq) == str(seq) or fresh == 0:
                     break
                 seq, anchor_page = next_seq, messages
-            if failed and cursor_failed and restarts < 2 and round < 5:
+            if failed and cursor_failed and restarts < 2 and round < last_round:
                 restarts += 1; failed = False; await self.pause(.7); continue
             if failed:
                 break
@@ -295,11 +301,14 @@ class SummaryHistory:
             stable = stable+1 if not covered and new == 0 else 0
             if stable >= 2:
                 break
-            if round < 5:
+            if round < last_round:
                 await self.pause(.7)
         records = [record_message(m) for m in items.values() if float(m.get('time') or 0) < end and str(m['user_id']) != self.onebot.self_id]
         times = [r['time'] for r in records if r['time'] > 0]
-        return {'records': records, 'complete': complete, 'reason': '' if complete else 'api_failed' if failed else 'history_not_stable' if reached else 'start_not_reached',
+        timed_out = deadline is not None and failed and loop.time() >= deadline
+        reason = ('' if complete else 'deadline' if timed_out else 'api_failed' if failed
+                  else 'history_not_stable' if reached else 'start_not_reached')
+        return {'records': records, 'complete': complete, 'reason': reason,
                 'earliestSec': min(times) if times else 0, 'pages': pages, 'rounds': rounds,
                 **({'rawMessages': list(items.values())} if include_self else {})}
 
