@@ -1,6 +1,6 @@
 # SnowLuma兼容与回复行为试验分支
 
-`py-snowluma` 保留独立官方QQ通道，并支持把原生Python后端连接到SnowLuma的OneBot v11服务。新增“私聊输入状态”“按长度等待”“固定语库近期避重”开关，位于控制台“回复行为”；全部默认关闭。输入状态仅用于SnowLuma私聊，不是实际逐字操作QQ输入框，也不保证防检测或防封。接入、首次许可/登录与数据隔离说明见 [SnowLuma接入](docs/SNOWLUMA.md)。
+`py-snowluma` 保留独立官方QQ通道，并支持把原生Python后端连接到SnowLuma的OneBot v11服务。新增“私聊输入状态”“按长度等待”“固定语库近期避重”开关，位于控制台“回复行为”；全部默认关闭。输入状态仅用于SnowLuma私聊，不是实际逐字操作QQ输入框，也不保证防检测或防封。接入、首次许可/登录与数据隔离说明见 [SnowLuma接入](docs/SNOWLUMA.md)。公开的脱敏示例与下载说明见 [SnowLuma公开示例](examples/snowluma/README.md)。
 
 # QQ 官方接入试验分支
 

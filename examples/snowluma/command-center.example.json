@@ -1,0 +1,88 @@
+﻿{
+  "version": 1,
+  "builtins": {
+    "owner-mute": {
+      "enabled": true,
+      "scope": "group",
+      "groups": [
+        123456781,
+        123456781,
+        123456781,
+        123456781
+      ],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    },
+    "self-mute": {
+      "enabled": true,
+      "scope": "group",
+      "groups": [
+        123456781,
+        123456781,
+        123456781,
+        123456781
+      ],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    },
+    "whole-mute": {
+      "enabled": true,
+      "scope": "group",
+      "groups": [
+        123456781,
+        123456781,
+        123456781,
+        123456781
+      ],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    },
+    "self-recall": {
+      "enabled": true,
+      "scope": "group",
+      "groups": [
+        123456781,
+        123456781,
+        123456781,
+        123456781,
+        123456781
+      ],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    },
+    "request-poke": {
+      "enabled": true,
+      "scope": "group",
+      "groups": [
+        123456781,
+        123456781,
+        123456781,
+        123456781,
+        123456781
+      ],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    },
+    "python": {
+      "enabled": true,
+      "scope": "all",
+      "groups": [],
+      "adminOnly": false,
+      "naturalLanguage": false,
+      "responseMode": "fixed",
+      "aiPrompt": "根据当前人格，用一句简短自然的话回应对方拍一拍。"
+    }
+  }
+}
+
+
