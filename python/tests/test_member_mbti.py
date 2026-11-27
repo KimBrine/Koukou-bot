@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import HISTORY_TIMEOUT, MemberMbti, request_target, read_guess
+from koukou.member_mbti import HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, semantic_target
 from koukou.models import ModelQueueTimeout
 
 
@@ -66,6 +66,22 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('娱乐猜测', value)
         self.assertIn('💬 群员圣经', value)
         self.assertEqual(value.count('暂无能支持这一倾向的合适原话。'), 4)
+
+    async def test_semantic_intent_only_accepts_targets_copied_from_request(self):
+        request = '帮我看看 [@110011] 的性格更靠近十六型里的哪一类'
+        for answer, expected in [
+            ('{"intent":"member-mbti","target":"[@110011]"}', '[@110011]'),
+            ('{"intent":"member-mbti","target":"我"}', None),
+            ('{"intent":"member-mbti","target":"[@999999]"}', None),
+            ('{"intent":"other"}', None),
+        ]:
+            async def chat(_, messages, **options):
+                self.assertEqual(json.loads(messages[0]['content']), {'message': request, 'has_verified_quote': False})
+                return answer
+            self.assertEqual(await semantic_target(request, SimpleNamespace(chat=chat)), expected)
+        async def disconnected(*args, **kwargs):
+            raise ServerDisconnectedError()
+        self.assertIsNone(await semantic_target(request, SimpleNamespace(chat=disconnected)))
 
     async def test_quote_and_comment_use_only_exact_eligible_sample_records(self):
         before = 1767283200

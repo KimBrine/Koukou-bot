@@ -28,7 +28,7 @@ from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
 from .forward_records import expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
-from .member_mbti import MemberMbti, request_target as mbti_request_target
+from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
 from .vision import read_local_profile, VISION_DESCRIBE_PROMPT, QUESTION_VISION_PROMPT, VISION_DESCRIBE_ASK, sanitize_image_description, build_image_context_note
 from .question_mode import has_question_marker, is_question_mode, HINT as QUESTION_HINT
 from .transport_policy import official, unsupported_request, unavailable
@@ -38,13 +38,14 @@ import json
 class Bot:
     def __init__(self, config, onebot, memory, *, model=None, long_memory=None, plugins=None, settings=None, rand=random.random, music_search=search_song, summary_service=None,
                  stickers=None, sticker_learner=None, media_delivery=None, vision_model=None, image_cache=None, web_search=None, web_sticker_search=None,
-                 rate_limiter=None, load_image=None, pause=asyncio.sleep, mbti_model=None, logger=None):
+                 rate_limiter=None, load_image=None, pause=asyncio.sleep, mbti_model=None, mbti_intent_model=None, logger=None):
         self.config, self.onebot, self.memory = config, onebot, memory
         self.model, self.long_memory, self.plugins = model, long_memory, plugins
         self.music_search = music_search
         self.summaries = summary_service
         self.event_recall = EventRecall(config, onebot, self.summaries.history if self.summaries else None)
         self.mbti_model = mbti_model
+        self.mbti_intent_model = self.model if mbti_intent_model is None else mbti_intent_model
         self.member_mbti = MemberMbti(config, onebot, history=getattr(self.summaries, 'history', None),
                                      archive=getattr(self.summaries, 'archive', None), logger=logger)
         self.mbti_running = set()
@@ -365,15 +366,21 @@ class Bot:
             if direct and not has_question_marker(parsed.text) and unsupported_request(parsed.text):
                 await self.send(event, unavailable('request'), revision)
                 return
-        if not private and parsed.at_bot and not has_question_marker(parsed.text):
-            is_mbti, target = mbti_request_target(parsed.text)
-            if is_mbti:
-                if official(self.config):
-                    await self.send(event, unavailable('member-mbti'), revision)
-                elif int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
-                    await self.respond_member_mbti(event, parsed, target, quote, revision)
-                return
         feature = self.commands.detect(parsed.text) if self.commands else None
+        if not private and parsed.at_bot and not feature and not has_question_marker(parsed.text):
+            is_mbti, target = mbti_request_target(parsed.text)
+            if is_mbti and official(self.config):
+                await self.send(event, unavailable('member-mbti'), revision)
+                return
+            if not official(self.config) and int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
+                if not is_mbti:
+                    target = (await mbti_semantic_target(parsed.text, self.mbti_intent_model, has_quote=bool(quote))
+                              if self.chat_active(event, revision) else None)
+                if target is not None:
+                    await self.respond_member_mbti(event, parsed, target, quote, revision, retry_intent=is_mbti)
+                    return
+            if is_mbti:
+                return
         if direct and has_question_marker(parsed.text) and not private and not parsed.at_bot:
             await self.send(event,'/Q解题模式需要在本条消息外层@我，只有引用不算。',revision);return
         if direct and not is_question_mode(parsed.text,private=private,at_bot=parsed.at_bot):
@@ -541,7 +548,7 @@ class Bot:
             return None
         return uid, info.get('card') or info.get('nickname') or uid
 
-    async def respond_member_mbti(self, event, parsed, target, quote, revision):
+    async def respond_member_mbti(self, event, parsed, target, quote, revision, *, retry_intent=False):
         group = int(event['group_id'])
         active = lambda: self.chat_active(event, revision) and group in self.config.ids('WHITELIST_GROUPS')
         if not active():
@@ -553,6 +560,10 @@ class Bot:
         try:
             try:
                 member = await asyncio.wait_for(self.resolve_mbti_member(event, parsed, target, quote), 12)
+                if not member and target and retry_intent and active():
+                    selected = await mbti_semantic_target(parsed.text, self.mbti_intent_model, has_quote=bool(quote))
+                    if selected is not None and selected != target and active():
+                        member = await asyncio.wait_for(self.resolve_mbti_member(event, parsed, selected, quote), 12)
             except (TimeoutError, RuntimeError, ValueError, OSError):
                 member = None
             if not active():

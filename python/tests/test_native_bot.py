@@ -107,6 +107,41 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.output), 1)
         self.assertIn('没法确定是哪位群员', self.output[0])
 
+    async def test_group_mbti_intent_model_handles_fuzzy_wording_and_shorthand_residue(self):
+        from types import SimpleNamespace
+        member_id = 200000099
+        routed, classified = [], []
+        async def find_member(action, params):
+            self.assertEqual(action, 'get_group_member_info')
+            self.assertEqual(params, {'group_id':200000002, 'user_id':member_id})
+            return {'group_id':200000002, 'user_id':member_id, 'card':'甲同学'}
+        async def infer(group, member, **options):
+            routed.append((group, member))
+            return '已读取该群员的发言。'
+        async def classify(system, messages, **options):
+            classified.append(messages)
+            return '{"intent":"member-mbti","target":"[@200000099]"}'
+        self.bot.onebot.api = find_member
+        self.bot.member_mbti = SimpleNamespace(infer=infer)
+        self.bot.mbti_intent_model = SimpleNamespace(chat=classify)
+        for index, (prefix, suffix) in enumerate([
+            ('从', '平时聊天看，十六型里会是哪一型？'),
+            ('可不可以麻烦你瞅瞅', '的 MBTI'),
+        ], 1):
+            event = self.event(id=index)
+            event['message'] = [
+                {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
+                {'type':'text', 'data':{'text':prefix}},
+                {'type':'at', 'data':{'qq':str(member_id)}},
+                {'type':'text', 'data':{'text':suffix}},
+            ]
+            await self.bot.handle(event)
+        self.assertEqual(len(classified), 2)
+        self.assertEqual(routed, [(200000002, str(member_id))] * 2)
+        self.assertEqual(self.output, ['甲同学：已读取该群员的发言。'] * 2)
+        await self.bot.handle(self.event('十六型里更像哪一型？', id=3))
+        self.assertEqual(len(classified), 2)
+
     async def test_busy_group_context_does_not_force_three_bubbles(self):
         previous = "之前的讨论用于理解背景。"
         for index in range(28):

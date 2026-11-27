@@ -257,7 +257,8 @@ class Runtime:
                     plugins=self.plugins, settings=self.settings, summary_service=self.summaries, stickers=self.stickers,
                     sticker_learner=self.learner, media_delivery=self.media, vision_model=vision, load_image=self.load_image,
                     image_cache=self.image_cache, web_search=self.web_search, web_sticker_search=self.search_sticker,
-                    rate_limiter=self.rate_limiter, mbti_model=self.models.role('member-mbti'), logger=self.log)
+                    rate_limiter=self.rate_limiter, mbti_model=self.models.role('member-mbti'),
+                    mbti_intent_model=self.models.role('member-mbti-intent'), logger=self.log)
                 self.bot.sessions, self.bot.custom, self.bot.commands = self.admin.sessions, self.admin.custom, self.admin.commands
                 if self.bot.actions:
                     self.bot.actions.registry = self.admin.commands
