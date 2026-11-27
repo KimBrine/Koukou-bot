@@ -1,9 +1,11 @@
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
 from koukou.member_mbti import HISTORY_TIMEOUT, MemberMbti, request_target, read_guess
+from koukou.models import ModelQueueTimeout
 
 
 class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
@@ -64,7 +66,29 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
                              archive=SimpleNamespace(read=lambda *_: captured))
         result = await checker.infer(100, '7', before_id='command', before_time=before,
                                      current=lambda: True, model=SimpleNamespace(chat=chat))
-        self.assertIn('模型没能完成猜测', result)
+        self.assertIn('模型连接异常', result)
+
+    async def test_pins_configured_timeout_and_distinguishes_queue_from_generation(self):
+        before = 1767283200
+        captured = [{'id': str(i), 'time': before-i, 'userId': '7',
+                     'text': f'我整理了几套不同的备选方案并对比了利弊{i}'} for i in range(1, 7)]
+        logger = Mock()
+        service = MemberMbti(None, None, history=SimpleNamespace(),
+                             archive=SimpleNamespace(read=lambda *_: captured), logger=logger)
+        for error, expected in [(ModelQueueTimeout('private error'), '排队超时'),
+                                (TimeoutError('private error'), '模型生成超时')]:
+            async def chat(prompt, messages, **options):
+                self.assertEqual(options['request_budget'], 120)
+                self.assertEqual(options['queue_timeout'], 15)
+                options['timing']('排队', .5, 0)
+                raise error
+            proxy = SimpleNamespace(snapshot=Mock(return_value=SimpleNamespace(timeout=120, chat=chat)))
+            result = await service.infer(100, '7', before_id='command', before_time=before,
+                                         current=lambda: True, model=proxy)
+            self.assertIn(expected, result)
+            proxy.snapshot.assert_called_once_with()
+        self.assertEqual(logger.warning.call_count, 2)
+        self.assertNotIn('private error', repr(logger.mock_calls))
 
     async def test_insufficient_evidence_never_calls_the_model(self):
         async def backfill(*args, **kwargs):

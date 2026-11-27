@@ -1,13 +1,19 @@
 """OpenAI-compatible async model transport, preserving max reasoning on every retry."""
 import asyncio
+from contextlib import asynccontextmanager
 import re
 import json
+import time
 
 
 class ModelError(RuntimeError):
     def __init__(self, message, status=0):
         super().__init__(message)
         self.status = status
+
+
+class ModelQueueTimeout(TimeoutError):
+    """An interactive request could not acquire a model slot."""
 
 
 def clean_reply(text):
@@ -38,13 +44,34 @@ class ModelClient:
             body["tools"] = tools
         return body
 
-    async def raw(self, system, messages, **options):
+    @asynccontextmanager
+    async def _slot(self, timeout, timing):
+        started = time.monotonic()
+        acquired = False
+        try:
+            try:
+                async with asyncio.timeout(timeout):
+                    await self.semaphore.acquire()
+                acquired = True
+            except TimeoutError as error:
+                raise ModelQueueTimeout() from error
+            finally:
+                if timing:
+                    timing('排队', time.monotonic() - started, 0)
+            yield
+        finally:
+            if acquired:
+                self.semaphore.release()
+
+    async def raw(self, system, messages, *, queue_timeout=None, request_budget=None, timing=None, **options):
+        """The optional request budget starts once a slot is acquired and includes retries."""
         import aiohttp
         body = self.payload(system, messages, **options)
         if not self.api_key:
             raise ModelError("模型API Key未配置")
-        async with self.semaphore:
+        async with self._slot(queue_timeout, timing), asyncio.timeout(request_budget):
             for attempt in range(self.retries + 1):
+                started = time.monotonic()
                 try:
                     async with self.session.post(self.base_url + "/chat/completions", json=body,
                             headers={"Authorization": f"Bearer {self.api_key}"},
@@ -112,7 +139,15 @@ class ModelClient:
                     retryable = not isinstance(exc, ModelError) or exc.status == 429 or exc.status >= 500
                     if not retryable or attempt == self.retries:
                         raise
+                finally:
+                    if timing:
+                        timing('请求', time.monotonic() - started, attempt+1)
+                started = time.monotonic()
+                try:
                     await asyncio.sleep(min(2 ** attempt, 16))
+                finally:
+                    if timing:
+                        timing('重试间隔', time.monotonic() - started, attempt+1)
 
     async def chat(self, system, messages, **options):
         message = await self.raw(system, messages, **options)

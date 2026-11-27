@@ -37,14 +37,16 @@ import json
 
 class Bot:
     def __init__(self, config, onebot, memory, *, model=None, long_memory=None, plugins=None, settings=None, rand=random.random, music_search=search_song, summary_service=None,
-                 stickers=None, sticker_learner=None, media_delivery=None, vision_model=None, image_cache=None, web_search=None, web_sticker_search=None, rate_limiter=None, load_image=None, pause=asyncio.sleep):
+                 stickers=None, sticker_learner=None, media_delivery=None, vision_model=None, image_cache=None, web_search=None, web_sticker_search=None,
+                 rate_limiter=None, load_image=None, pause=asyncio.sleep, mbti_model=None, logger=None):
         self.config, self.onebot, self.memory = config, onebot, memory
         self.model, self.long_memory, self.plugins = model, long_memory, plugins
         self.music_search = music_search
         self.summaries = summary_service
         self.event_recall = EventRecall(config, onebot, self.summaries.history if self.summaries else None)
+        self.mbti_model = mbti_model
         self.member_mbti = MemberMbti(config, onebot, history=getattr(self.summaries, 'history', None),
-                                     archive=getattr(self.summaries, 'archive', None))
+                                     archive=getattr(self.summaries, 'archive', None), logger=logger)
         self.mbti_running = set()
         self.commands = CommandRegistry(config, plugins) if plugins else None
         self.actions = Actions(config, onebot, self.commands, model) if self.commands and not official(config) else None
@@ -559,8 +561,9 @@ class Bot:
                 await self.send(event, '没法确定是哪位群员。可以直接 @ 那位群员，或回复他的一条消息并说明要猜 MBTI。', revision)
                 return
             uid, name = member
+            model = self.model if self.mbti_model is None else self.mbti_model
             result = await self.member_mbti.infer(group, uid, before_id=event.get('message_id'),
-                                                  before_time=event.get('time'), current=active, model=self.model)
+                                                  before_time=event.get('time'), current=active, model=model)
             if result and active():
                 label = re.sub(r'[\s\[\]<>@]+', ' ', str(name)).strip()[:40] or '这位群员'
                 await self.send(event, f'{label}：{result}', revision)

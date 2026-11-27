@@ -10,12 +10,13 @@ import time
 from aiohttp import ClientError
 
 from .forward_records import CHINA
-from .models import ModelError, clean_reply
+from .models import ModelError, ModelQueueTimeout, clean_reply
 from .summary_history import DailyArchive, SummaryHistory
 
 
 THREE_DAYS = 72 * 3600
 HISTORY_TIMEOUT = 12
+MODEL_QUEUE_TIMEOUT = 15
 NOT_ENOUGH = '最近三天能核对的有效发言太少，猜不准。'
 HISTORY_UNAVAILABLE = '暂时没能读到足够的群历史来判断，等会儿再试吧。'
 log = logging.getLogger(__name__)
@@ -104,9 +105,10 @@ def read_guess(raw):
 
 
 class MemberMbti:
-    def __init__(self, config, onebot, *, history=None, archive=None):
+    def __init__(self, config, onebot, *, history=None, archive=None, logger=None):
         self.history = history or SummaryHistory(onebot, snowluma=config.get('ONEBOT_IMPLEMENTATION') == 'snowluma')
         self.archive = archive or DailyArchive(config, onebot)
+        self.log = logger or log
 
     async def infer(self, group, user, *, before_id, before_time, current, model):
         if model is None:
@@ -143,23 +145,46 @@ class MemberMbti:
             history_status = history.get('reason') or 'read'
             evidence = evidence_rows([*history['records'], *captured], user, start, end, before_id)
         model_started = time.monotonic()
-        log.info('MBTI 历史阶段 %s，用时 %.2f 秒，有效发言 %d 条',
-                 history_status, model_started - started, len(evidence))
+        self.log.info('MBTI [%s] 历史阶段 %s，用时 %.2f 秒，有效发言 %d 条',
+                      before_id, history_status, model_started - started, len(evidence))
         if len(evidence) < 6 or sum(map(len, evidence)) < 80:
             if archive_failed or history_status in {'api_failed', 'deadline'}:
                 return HISTORY_UNAVAILABLE
             return NOT_ENOUGH
         if len(evidence) > 96:
             evidence = [evidence[i*(len(evidence)-1)//95] for i in range(96)]
+
+        def timing(stage, elapsed, attempt):
+            self.log.info('MBTI [%s] %s用时 %.2f 秒（请求序号 %d）',
+                          before_id, stage, elapsed, attempt)
+
         try:
-            if not model:
+            snapshot = getattr(model, 'snapshot', None)
+            client = snapshot() if snapshot else model
+            if not client:
                 return '当前没有可用的模型，暂时猜不了。'
-            raw = await asyncio.wait_for(model.chat(PROMPT, [{'role': 'user', 'content': json.dumps(evidence, ensure_ascii=False)}],
-                                                      temperature=.2, unlimited=True), 75)
-        except (ClientError, ModelError, TimeoutError, OSError, ValueError) as error:
-            log.info('MBTI 模型阶段失败 (%s)，用时 %.2f 秒', type(error).__name__, time.monotonic()-model_started)
-            return '这次模型没能完成猜测，晚点再试吧。'
-        log.info('MBTI 模型阶段完成，用时 %.2f 秒', time.monotonic()-model_started)
+            timeout = getattr(client, 'timeout', 90)
+            raw = await client.chat(PROMPT, [{'role': 'user', 'content': json.dumps(evidence, ensure_ascii=False)}],
+                                    temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
+                                    request_budget=timeout, timing=timing)
+        except ModelQueueTimeout:
+            self.log.warning('MBTI [%s] 模型排队超过 %d 秒', before_id, MODEL_QUEUE_TIMEOUT)
+            return 'MBTI 请求排队超时，稍等再试吧。'
+        except TimeoutError:
+            self.log.warning('MBTI [%s] 模型请求超时，模型阶段共 %.2f 秒', before_id, time.monotonic()-model_started)
+            return '模型生成超时，这次没能完成猜测。'
+        except ModelError as error:
+            self.log.warning('MBTI [%s] 模型接口失败（状态码 %d）', before_id, error.status)
+            if error.status == 429:
+                return '模型接口暂时限流，稍等再试吧。'
+            return '模型接口没有返回可用结果，这次没能完成猜测。'
+        except (ClientError, OSError) as error:
+            self.log.warning('MBTI [%s] 模型连接失败（%s）', before_id, type(error).__name__)
+            return '模型连接异常，这次没能完成猜测。'
+        except ValueError:
+            self.log.warning('MBTI [%s] 模型配置无效', before_id)
+            return '模型配置有问题，请管理员检查控制台的模型设置。'
+        self.log.info('MBTI [%s] 模型阶段完成，用时 %.2f 秒', before_id, time.monotonic()-model_started)
         if not current():
             return ''
         guessed = read_guess(raw)

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
-from koukou.models import ModelClient, ModelError
+from koukou.models import ModelClient, ModelError, ModelQueueTimeout
 from koukou.onebot import OneBot
 
 
@@ -46,6 +46,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_http_model_retry_preserves_max(self):
         requests = []
+        timings = []
         async def reply(request):
             body = await request.json(); requests.append(body)
             if len(requests) == 1:
@@ -56,10 +57,42 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         try:
             async with ClientSession() as http:
                 model = ModelClient(http, api_key="test-only", base_url=str(server.make_url("/v1")), retries=1)
-                self.assertEqual(await model.chat("system", [{"role": "user", "content": "你好"}]), "完整答复")
+                self.assertEqual(await model.chat("system", [{"role": "user", "content": "你好"}],
+                                                  queue_timeout=.2, request_budget=5,
+                                                  timing=lambda stage, _, attempt: timings.append((stage, attempt))), "完整答复")
             self.assertEqual([r["reasoning_effort"] for r in requests], ["max", "max"])
+            self.assertEqual(timings, [('排队', 0), ('请求', 1), ('重试间隔', 1), ('请求', 2)])
         finally:
             await server.close()
+
+    async def test_interactive_timeout_preserves_slots_and_separate_request_budget(self):
+        calls = []
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def reply(request):
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                await release.wait()
+            return web.json_response({'choices': [{'finish_reason': 'stop', 'message': {'content': '完整答复'}}]})
+        app = web.Application(); app.router.add_post('/v1/chat/completions', reply)
+        async with TestServer(app) as server, ClientSession() as http:
+            model = ModelClient(http, api_key='test-only', base_url=str(server.make_url('/v1')),
+                                timeout=5, concurrency=1, retries=2)
+            async with model.semaphore:
+                with self.assertRaises(ModelQueueTimeout):
+                    await model.chat('', [], queue_timeout=.03, request_budget=.25)
+            self.assertFalse(calls)
+            task = asyncio.create_task(model.chat('', [], queue_timeout=.1, request_budget=.25))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                with self.assertRaises(TimeoutError) as raised:
+                    await task
+                self.assertNotIsInstance(raised.exception, ModelQueueTimeout)
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(await model.chat('', [], queue_timeout=.1, request_budget=2), '完整答复')
 
     async def test_model_auth_failure_and_truncation_are_not_retried(self):
         calls = []

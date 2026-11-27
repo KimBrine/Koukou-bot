@@ -139,6 +139,18 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.close()
         self.assertFalse(runtime.lock.path.exists())
 
+    async def test_mbti_client_is_isolated_and_follows_hot_model_timeout(self):
+        self.config.values.update(DEEPSEEK_API_KEY='fixture', TIMEOUT_MS='90000')
+        runtime = await self.create(session=object())
+        chat = runtime.bot.model.snapshot()
+        mbti = runtime.bot.mbti_model.snapshot()
+        self.assertIsNot(chat.semaphore, mbti.semaphore)
+        self.assertIs(runtime.bot.member_mbti.log, runtime.admin.logger)
+        self.assertEqual(mbti.timeout, 90)
+        self.config.values['TIMEOUT_MS'] = '130000'
+        self.assertEqual(runtime.bot.mbti_model.snapshot().timeout, 130)
+        self.assertEqual(mbti.timeout, 90)
+
     async def test_preview_has_no_models_or_protocol_and_cannot_start_workers(self):
         self.config.values.update(DEEPSEEK_API_KEY='fixture', DASHSCOPE_API_KEY='fixture')
         runtime = await self.create(preview=True)
