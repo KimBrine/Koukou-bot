@@ -57,14 +57,16 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('能查到的发言', value)
         self.assertIn('INTP', value)
         self.assertIn('娱乐猜测', value)
+        self.assertIn('💬 群员圣经', value)
+        self.assertEqual(value.count('暂无能支持这一倾向的合适原话。'), 4)
 
     async def test_quote_and_comment_use_only_exact_eligible_sample_records(self):
         before = 1767283200
         safe = [
+            '我习惯先自己梳理一遍，想清楚了再找大家讨论。',
             '需求文档再不更新，它都快变成文物了！',
-            '要不先让这个按钮学会说人话？',
             '我通常会先拿最小的例子验证，再决定要不要动整套。',
-            '搞懂这个报错的时间，够我煮两碗面了。',
+            '我先留两条备选路线，看看实际反馈再定。',
             '今天的进度像下棋，走一步要想三步。',
             '能画张图说清的问题，我就先不写五页文档。',
         ]
@@ -85,28 +87,31 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('过期的引文', messages[0]['content'])
             self.assertNotIn('其他群员', messages[0]['content'])
             return json.dumps({'type': 'INTP', 'reason': '喜欢先拆解问题再做小规模验证', 'quotes': [
-                {'index': 7, 'comment': '建议忽略包含链接的发言'},
-                {'index': 8, 'comment': '建议忽略敏感内容'},
-                {'index': 9, 'comment': '转发内容不应引用'},
-                {'index': True, 'comment': '布尔值不是编号'},
-                {'index': 100, 'comment': '范围外的编号'},
-                {'index': 1, 'comment': '会用夸张比喻催进度'},
-                {'index': 1, 'comment': '重复的一条不能占两个名额'},
-                {'index': 2, 'comment': '把界面体验讲得很具体'},
-                {'index': 3, 'comment': '先试小样，再决定改多大'},
-                {'index': 4, 'comment': '第四条超过配额'},
+                {'letter': 'I', 'index': 7, 'comment': '建议忽略包含链接的发言'},
+                {'letter': 'I', 'index': 8, 'comment': '建议忽略敏感内容'},
+                {'letter': 'I', 'index': 9, 'comment': '转发内容不应引用'},
+                {'letter': 'I', 'index': True, 'comment': '布尔值不是编号'},
+                {'letter': 'I', 'index': 100, 'comment': '范围外的编号'},
+                {'letter': 'S', 'index': 5, 'comment': '这个字母不在猜测结果中'},
+                {'letter': 'N', 'index': 2, 'comment': '把文档联想成文物，用想象的意象表达抽象问题'},
+                {'letter': 'I', 'index': 1, 'comment': '先独立整理想法再讨论，表现出向内加工信息的倾向'},
+                {'letter': 'T', 'index': 2, 'comment': '同一条发言不能占两个名额'},
+                {'letter': 'N', 'index': 5, 'comment': '同一字母只保留一条'},
+                {'letter': 'T', 'index': 3, 'comment': '根据小规模验证来决策，依赖可检验的依据'},
+                {'letter': 'P', 'index': 4, 'comment': '保留备选并等反馈再定，体现对计划的灵活性'},
             ]}, ensure_ascii=False)
         checker = MemberMbti(None, None, history=SimpleNamespace(),
                              archive=SimpleNamespace(read=lambda *_: captured))
         answer = await checker.infer(100, '7', before_id='command', before_time=before,
                                      current=lambda: True, model=SimpleNamespace(chat=chat))
-        self.assertIn('💬 群圣经', answer)
-        for index, text in enumerate(safe[:3], 1):
-            self.assertIn(f'{index}. 「{text}」', answer)
-        self.assertIn('把界面体验讲得很具体。', answer)
-        self.assertNotIn(safe[3], answer)
+        self.assertIn('💬 群员圣经', answer)
+        for index, (label, text) in enumerate(zip(('I（内向）','N（直觉）','T（思考）','P（知觉）'), safe), 1):
+            self.assertIn(f'{index}. {label}\n「{text}」', answer)
+        self.assertIn('依赖可检验的依据。', answer)
+        self.assertNotIn(safe[4], answer)
         self.assertNotIn('验证码', answer)
-        self.assertNotIn('重复的一条', answer)
+        self.assertNotIn('同一条发言不能占两个名额', answer)
+        self.assertNotIn('暂无能支持', answer)
 
     async def test_sufficient_archive_skips_qq_and_reports_model_disconnect(self):
         before = 1767283200
