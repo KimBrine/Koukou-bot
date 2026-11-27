@@ -299,7 +299,8 @@ class MemberMbti:
             heading = f'{index}. {letter}（{DIMENSION_NAMES[letter]}）'
             if letter in quotes:
                 entry, comment = quotes[letter]
-                sent = datetime.fromtimestamp(entry.sent_at, CHINA).strftime('%m月%d日 %H:%M')
+                sent_at = datetime.fromtimestamp(entry.sent_at, CHINA)
+                sent = f'{sent_at.month:02d}月{sent_at.day:02d}日 {sent_at.hour:02d}:{sent_at.minute:02d}'
                 entries.append(f'{heading}\n“{entry.quote}” （发送于{sent}）\n{comment}。')
             else:
                 entries.append(f'{heading}\n暂无能支持这一倾向的合适原话。')
