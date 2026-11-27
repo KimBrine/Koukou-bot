@@ -48,10 +48,60 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         value = await checker.infer(100, '7', before_id='command', before_time=before,
                                     current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertEqual(len(received), 7)
-        self.assertNotIn('无关成员内容', ''.join(received))
+        self.assertNotIn('无关成员内容', ''.join(item['text'] for item in received))
         self.assertIn('能查到的发言', value)
         self.assertIn('INTP', value)
         self.assertIn('娱乐猜测', value)
+
+    async def test_quote_and_comment_use_only_exact_eligible_sample_records(self):
+        before = 1767283200
+        safe = [
+            '需求文档再不更新，它都快变成文物了！',
+            '要不先让这个按钮学会说人话？',
+            '我通常会先拿最小的例子验证，再决定要不要动整套。',
+            '搞懂这个报错的时间，够我煮两碗面了。',
+            '今天的进度像下棋，走一步要想三步。',
+            '能画张图说清的问题，我就先不写五页文档。',
+        ]
+        captured = [{'id': str(i), 'time': before-60+i, 'userId': '7', 'text': text}
+                    for i, text in enumerate(safe, 1)]
+        captured += [
+            {'id': 'redacted', 'time': before-10, 'userId': '7', 'text': '这个链接 https://example.invalid/secret 给你看'},
+            {'id': 'private', 'time': before-9, 'userId': '7', 'text': '我刚才的验证码是八个九'},
+            {'id': 'forward', 'time': before-8, 'userId': '7', 'text': '转发的说法有待核实', 'forwards': [{}]},
+            {'id': 'out-of-window', 'time': before-259201, 'userId': '7', 'text': '过期的引文不出现在选项里'},
+            {'id': 'other', 'time': before-6, 'userId': '8', 'text': '其他群员不出现在选项里'},
+        ]
+        async def chat(prompt, messages, **options):
+            samples = json.loads(messages[0]['content'])
+            self.assertEqual([item['quote'] for item in samples], [True]*6 + [False]*3)
+            self.assertEqual([item['index'] for item in samples], list(range(1, 10)))
+            self.assertNotIn('example.invalid', messages[0]['content'])
+            self.assertNotIn('过期的引文', messages[0]['content'])
+            self.assertNotIn('其他群员', messages[0]['content'])
+            return json.dumps({'type': 'INTP', 'reason': '喜欢先拆解问题再做小规模验证', 'quotes': [
+                {'index': 7, 'comment': '建议忽略包含链接的发言'},
+                {'index': 8, 'comment': '建议忽略敏感内容'},
+                {'index': 9, 'comment': '转发内容不应引用'},
+                {'index': True, 'comment': '布尔值不是编号'},
+                {'index': 100, 'comment': '范围外的编号'},
+                {'index': 1, 'comment': '会用夸张比喻催进度'},
+                {'index': 1, 'comment': '重复的一条不能占两个名额'},
+                {'index': 2, 'comment': '把界面体验讲得很具体'},
+                {'index': 3, 'comment': '先试小样，再决定改多大'},
+                {'index': 4, 'comment': '第四条超过配额'},
+            ]}, ensure_ascii=False)
+        checker = MemberMbti(None, None, history=SimpleNamespace(),
+                             archive=SimpleNamespace(read=lambda *_: captured))
+        answer = await checker.infer(100, '7', before_id='command', before_time=before,
+                                     current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertIn('💬 群圣经', answer)
+        for index, text in enumerate(safe[:3], 1):
+            self.assertIn(f'{index}. 「{text}」', answer)
+        self.assertIn('把界面体验讲得很具体。', answer)
+        self.assertNotIn(safe[3], answer)
+        self.assertNotIn('验证码', answer)
+        self.assertNotIn('重复的一条', answer)
 
     async def test_sufficient_archive_skips_qq_and_reports_model_disconnect(self):
         before = 1767283200
