@@ -47,18 +47,26 @@ def record_message(message, self_id=''):
 
 
 class SummaryHistory:
-    def __init__(self, onebot, *, unrestricted=True, pause=asyncio.sleep):
+    def __init__(self, onebot, *, unrestricted=True, pause=asyncio.sleep, snowluma=False):
         self.onebot, self.unrestricted, self.pause = onebot, unrestricted, pause
+        self.snowluma = snowluma
 
     async def backfill(self, group, start, end, count=300, include_self=False):
         items, pages, reached, failed, complete = {}, 0, False, False, False
         retries, recoveries, restarts, stable, rounds = 0, 0, 0, 0, 0
+        cursor_key = 'message_id' if self.snowluma else 'message_seq'
+        reverse_key = 'reverse_order' if self.snowluma else 'reverseOrder'
+        head, head_page = None, None
         identity = (self.onebot.self_id, self.onebot.timeline.session)
         def active():
             if identity != (self.onebot.self_id, self.onebot.timeline.session):
                 raise RuntimeError('历史读取期间账号或连接变化，未确认完整')
         def order(message):
             return (float(message.get('time') or 0), int(message.get('real_seq', message.get('message_seq', 0)) or 0))
+        def crossed_start(message):
+            at = float(message.get('time') or 0)
+            # An inclusive start can contain several messages in one second.
+            return at > 0 and (at < start if self.snowluma else at <= start)
         def missing(error):
             return bool(re.search(r'消息.*不存在|message.*(?:not found|does not exist)', str(error), re.I))
         async def read(seq, reverse):
@@ -66,9 +74,9 @@ class SummaryHistory:
             active()
             params = {'group_id': int(group), 'count': min(500, max(200, count))}
             if seq is not None:
-                params['message_seq'] = int(seq)
+                params[cursor_key] = int(seq)
             if reverse:
-                params['reverseOrder'] = True
+                params[reverse_key] = True
             try:
                 data = await self.onebot.api('get_group_msg_history', params, timeout=60)
             except Exception as error:
@@ -90,18 +98,18 @@ class SummaryHistory:
             except Exception as error:
                 if not missing(error):
                     raise
-                anchor = next((m for m in anchor_page if str(m.get('message_seq')) == str(seq)), None)
-                candidates = sorted([m for m in anchor_page if m.get('message_seq') and str(m['message_seq']) != str(seq) and anchor and order(m) > order(anchor)], key=order)
+                anchor = next((m for m in anchor_page if str(m.get(cursor_key)) == str(seq)), None)
+                candidates = sorted([m for m in anchor_page if m.get(cursor_key) and str(m[cursor_key]) != str(seq) and anchor and order(m) > order(anchor)], key=order)
                 used = {str(seq)}
                 for candidate in candidates:
                     if recoveries >= 6 or len(used) >= 4:
                         break
-                    candidate_seq = str(candidate['message_seq'])
+                    candidate_seq = str(candidate[cursor_key])
                     if candidate_seq in used:
                         continue
                     used.add(candidate_seq); recoveries += 1
                     try:
-                        return await read(candidate['message_seq'], True)
+                        return await read(candidate[cursor_key], True)
                     except Exception as alternate:
                         if not missing(alternate):
                             raise
@@ -109,6 +117,8 @@ class SummaryHistory:
         def add(messages):
             new = 0
             for message in messages:
+                if head is not None and order(message) > order(head):
+                    continue
                 id = str(message['message_id'])
                 if id not in items:
                     items[id] = message
@@ -117,18 +127,26 @@ class SummaryHistory:
         for round in range(1, 6):
             rounds = round
             try:
-                first = await read(None, False)
+                # SnowLuma cursors are signed message IDs. Re-read from the
+                # same head so late backfill is visible without following new chat.
+                first = await page(head[cursor_key], head_page) if head is not None else await read(None, False)
             except Exception:
                 failed = True; break
             if not first:
                 failed = True; break
+            if self.snowluma and head is None:
+                head, head_page = max(first, key=order), first
+                if not int(head.get(cursor_key) or 0):
+                    failed = True; break
             pages += 1; new = add(first)
-            seq = max(first, key=order).get('message_seq')
-            if seq is None:
+            seq = (min if self.snowluma else max)(first, key=order).get(cursor_key)
+            if seq is None or self.snowluma and not int(seq):
                 failed = True; break
             anchor_page, seen, covered, cursor_failed = first, set(), False, False
+            if self.snowluma:
+                covered = crossed_start(min(first, key=order))
             index = 0
-            while self.unrestricted or index < 60:
+            while not covered and (self.unrestricted or index < 60):
                 index += 1
                 try:
                     messages = await page(seq, anchor_page)
@@ -140,10 +158,10 @@ class SummaryHistory:
                 fresh = sum(str(m['message_id']) not in seen for m in messages)
                 seen.update(str(m['message_id']) for m in messages)
                 oldest = min(messages, key=order)
-                if oldest.get('time') and float(oldest['time']) <= start:
+                if crossed_start(oldest):
                     covered = True; break
-                next_seq = oldest.get('message_seq')
-                if next_seq is None or str(next_seq) == str(seq) or fresh == 0:
+                next_seq = oldest.get(cursor_key)
+                if next_seq is None or self.snowluma and not int(next_seq) or str(next_seq) == str(seq) or fresh == 0:
                     break
                 seq, anchor_page = next_seq, messages
             if failed and cursor_failed and restarts < 2 and round < 5:

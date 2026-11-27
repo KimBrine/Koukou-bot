@@ -125,26 +125,27 @@
   {
     "key": "REPLY_LENGTH_MATCH",
     "label": "回复长度自适应",
-    "hint": "1=跟着对方长度走；0=固定单行。想要长回答请用 /Q",
+    "hint": "私聊开启后按来话长度调整分条。群聊日常只发一条，解题请用 /Q。",
     "live": true,
     "type": "bool"
   },
   {
     "key": "REPLY_MIN_BUDGET",
     "label": "最小回复字数（预算）",
-    "hint": "回复可用空间，不强制输出字数；0跟随对方长度。可填60～120并配合分条；按目标行数与单行长度引导生成，发送前不硬裁正文，解题请用/Q",
+    "hint": "调节给模型的参考篇幅。0 参考当前来话，机器人可以更短地答完，完整正文会保留。",
     "live": true,
     "type": "number"
   },
   {
     "key": "REPLY_MAX_LINES",
-    "label": "最多分几行",
+    "label": "私聊最多分几条",
+    "hint": "群聊内容放在同一条消息里，长答案只按平台单条上限分段。",
     "live": true,
     "type": "number"
   },
   {
     "key": "REPLY_LINE_MAX_CHARS",
-    "label": "单行目标字数",
+    "label": "单条参考字数",
     "hint": "用于引导模型长短匹配；稍超目标时保留完整表达，不在发送前硬截半句话",
     "live": true,
     "type": "number"

@@ -33,26 +33,36 @@ def replace_names(blocks, records):
     return replace_topic_references(blocks, build_name_index(records=records))
 
 
-def report_blocks(start, end, stats, text, records, statistics=False, name_index=None):
-    title = '🎯 群聊日常分析报告'+('（统计版）' if statistics else '')+'\n📅 '+report_date(start, end)
-    return [title, stats_block(stats), *replace_topic_references(parse_summary_format(text)['blocks'], name_index if name_index is not None else build_name_index(records=records))]
+def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False):
+    title = '🎯 群聊日常分析报告' + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
+    blocks = [title, stats_block(stats)]
+    if partial:
+        blocks.append('⚠️ 历史未覆盖完整时段。本报告的统计和内容仅依据本次可核验的消息。')
+    blocks.extend(replace_topic_references(parse_summary_format(text)['blocks'], name_index if name_index is not None else build_name_index(records=records)))
+    return blocks
 
 
-def build_prompt(config, days, label, stats, profile):
+def build_prompt(config, days, label, stats, profile, *, persona_name=None, partial=False):
     limit = len(stats['users']) if config.enabled('SUMMARY_UNRESTRICTED', True) else max(3, min(50, int(config.number('SUMMARY_USER_ROWS', 20))))
     user_table = '\n'.join(f"- {u['name']}（QQ {u['userId']}）：发言 {u['count']} 条｜平均 {u['avgChars']:g} 字｜表情占比 {u['emojiRatio']:g}｜回复比例 {u['replyRatio']:g}" for u in stats['users'][:limit])
     guide = format_content_guide(profile)
     values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': '今天' if days == 1 else f'最近 {days} 天', **stats}
-    return re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
+    prompt = re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
+    if persona_name:
+        prompt += f'\n\n【人格口吻】以当前人格「{persona_name}」平时的口吻归纳，保持自然简洁。可偶尔在自己的正文和点评中用一处合适的语气词或装饰，严肃内容保持分寸。三个标题、昵称和引号内的原话保持原样。'
+    if partial:
+        prompt += '\n\n【记录范围】这些是可回溯的部分历史。只能归纳其中可核验的讨论，不推断缺失时段，不把局部情况写成全天的结论。'
+    return prompt
 
 
 class SummaryService:
     def __init__(self, config, onebot, model, memory, settings, *, now=time.time, pause=asyncio.sleep, vision_model=None, image_cache=None, load_image=None):
         self.config, self.onebot, self.model, self.memory, self.settings = config, onebot, model, memory, settings
         self.now, self.pause = now, pause
+        self.snowluma = config.get('ONEBOT_IMPLEMENTATION', 'auto') == 'snowluma'
         self.vision_model, self.image_cache, self.load_image = vision_model, image_cache, load_image
         self.archive = DailyArchive(config, onebot)
-        self.history = SummaryHistory(onebot, unrestricted=config.enabled('SUMMARY_UNRESTRICTED', True), pause=pause)
+        self.history = SummaryHistory(onebot, unrestricted=config.enabled('SUMMARY_UNRESTRICTED', True), pause=pause, snowluma=self.snowluma)
         self.progress = SummaryProgress(config.data_dir / 'summary-progress.json')
         self.running, self.tasks = set(), set()
         self.generate_lock = asyncio.Semaphore(max(1, min(3, int(config.number('SUMMARY_CONCURRENCY', 2)))))
@@ -134,10 +144,24 @@ class SummaryService:
                 start_date = end_date.replace(hour=0, minute=0, second=0, microsecond=0)-timedelta(days=job['days']-1)
                 start = int(start_date.timestamp()); start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
                 captured = self.archive.read(group, [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(job['days'])])
+                history_session = self.onebot.timeline.session if self.snowluma else None
                 history = await deadline.wait(self.history.backfill(group, start, end, count=job['days']*300))
-                if not history['complete']:
+                observed = list(history['records'])
+                if self.snowluma:
+                    for attempt in range(2):
+                        if history['complete']:
+                            break
+                        await deadline.wait(self.pause(8))
+                        if not active() or self.onebot.timeline.session != history_session:
+                            raise ValueError('历史读取期间账号或连接变化，未发送报告')
+                        history = await deadline.wait(self.history.backfill(group, start, end, count=job['days']*300))
+                        observed.extend(history['records'])
+                    if self.onebot.timeline.session != history_session:
+                        raise ValueError('历史读取期间账号或连接变化，未发送报告')
+                partial = not history['complete']
+                if partial and (not self.snowluma or not any(start <= record['time'] < end for record in observed)):
                     update('history', '历史记录未确认完整，本次没有发布报告。', 'failed'); return
-                records = merge_records(history['records'], captured, start, end)
+                records = merge_records(observed if partial else history['records'], captured, start, end)
                 if not records:
                     update('empty', '这段时间没有可总结的消息，未发送报告。', 'failed'); return
                 stats = summary_stats(records); profile = content_profile(records, self.config.ids('SUMMARY_BOT_USERS'))
@@ -148,7 +172,8 @@ class SummaryService:
                     records = select_records(records, min(1500, max(50, min(2000, int(self.config.number('SUMMARY_MAX_MESSAGES', 600))))*job['days']), self.config.ids('SUMMARY_BOT_USERS'))
                 if not active():
                     raise ValueError('人格、记忆边界或账号已变化')
-                update('model', f"已核对完整历史，共{len(records)}条，正在生成正文")
+                coverage = '已读取部分历史' if partial else '已核对完整历史'
+                update('model', f'{coverage}，共{len(records)}条，正在生成正文')
                 degraded = statistics
                 if statistics:
                     text = 'ℹ️ 统计版说明\n本次按要求生成统计版，未调用模型。未生成热门话题、群友称号或原话点评；不代表今天没有讨论。'
@@ -156,7 +181,9 @@ class SummaryService:
                     if not self.model:
                         raise ValueError('总结模型未配置')
                     transcript = render_lines(records, job['days'], profile['unrestricted'])
-                    prompt = build_prompt(self.config, job['days'], start_key if start_key == end_key else start_key+' ~ '+end_key, stats, profile)
+                    persona_name = self.settings.get(key, {}).get('persona') or self.config.get('ACTIVE_PERSONA')
+                    prompt = build_prompt(self.config, job['days'], start_key if start_key == end_key else start_key+' ~ '+end_key,
+                                          stats, profile, persona_name=persona_name if self.snowluma else None, partial=partial)
                     try:
                         update('references', f"已读取 {len(source_records)} 条消息，正在整理相关聊天记录及图片")
                         references = await deadline.wait(prepare_references(source_records, self.onebot, vision_model=self.vision_model,
@@ -167,18 +194,24 @@ class SummaryService:
                         update('model', f"已读取 {len(source_records)} 条消息，正在生成和检查总结正文")
                         text = await deadline.wait(generate_checked(self.model, prompt, [{'role':'user','content':transcript}], records, stats, profile, pause=self.pause))
                     except Exception as error:
-                        if not re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I):
+                        if partial and isinstance(error, ValueError) and str(error).startswith('总结修正后仍不完整：'):
+                            degraded = True
+                            text = 'ℹ️ 统计版说明\n生成的正文未能通过核验。本报告仅包含程序核验的消息统计。'
+                        elif re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I):
+                            degraded = True
+                            text = 'ℹ️ 统计版说明\n总结模型的内容检查未通过，本次无法生成正文。\n本报告仅包含程序核验的消息统计，未生成热门话题、群友称号或原话点评；不代表今天没有讨论。'
+                        else:
                             raise
-                        degraded = True
-                        text = 'ℹ️ 统计版说明\n总结模型的内容检查未通过，本次无法生成正文。\n本报告仅包含程序核验的消息统计，未生成热门话题、群友称号或原话点评；不代表今天没有讨论。'
                 if not active():
                     raise ValueError('生成期间人格或记忆边界变化，未发送旧报告')
                 if not degraded:
                     update('format', '正在核对昵称和排版')
                     await deadline.wait(resolve_summary_names(text, name_index, self.onebot, group))
-                blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index)
+                blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index, partial=partial)
                 if dry_run:
-                    update('preview', '预览生成完成，未向群聊发送。', 'success', resultKind='statistics' if degraded else 'full'); return blocks
+                    label = '部分历史预览' if partial else '预览'
+                    update('preview', f'{label}生成完成，未向群聊发送。', 'success',
+                           resultKind='statistics' if degraded else 'full', historyPartial=partial); return blocks
             update('queued', '正文已生成，等待本群可发送时段')
             slept_before_send = not self.can_publish(group)
             while not self.can_publish(group):
@@ -248,7 +281,8 @@ class SummaryService:
                         await self.pause(1)
                     if index+1 < len(groups):
                         await self.pause(1)
-            update('done', '统计版报告已发送；未生成热门话题正文。' if degraded else '完整群总结已生成并发送到本群。', 'success', resultKind='statistics' if degraded else 'full')
+            label = '部分历史统计版' if partial and degraded else '部分历史群总结' if partial else '统计版报告' if degraded else '完整群总结'
+            update('done', f'{label}已发送到本群。', 'success', resultKind='statistics' if degraded else 'full', historyPartial=partial)
         except asyncio.CancelledError:
             update('interrupted', '任务中断，请核对群内是否已发送后再重试。', 'failed'); raise
         except Exception as error:

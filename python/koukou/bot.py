@@ -27,6 +27,7 @@ from .observability import ReplyLog
 from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
 from .forward_records import expand_forward_records
+from .event_recall import EventRecall, wants_event_recall
 from .vision import read_local_profile, VISION_DESCRIBE_PROMPT, QUESTION_VISION_PROMPT, VISION_DESCRIBE_ASK, sanitize_image_description, build_image_context_note
 from .question_mode import has_question_marker, is_question_mode, HINT as QUESTION_HINT
 from .transport_policy import official, unsupported_request, unavailable
@@ -40,6 +41,7 @@ class Bot:
         self.model, self.long_memory, self.plugins = model, long_memory, plugins
         self.music_search = music_search
         self.summaries = summary_service
+        self.event_recall = EventRecall(config, onebot, self.summaries.history if self.summaries else None)
         self.commands = CommandRegistry(config, plugins) if plugins else None
         self.actions = Actions(config, onebot, self.commands, model) if self.commands and not official(config) else None
         self.settings, self.rand = settings if settings is not None else {}, rand
@@ -359,7 +361,8 @@ class Bot:
                     semantic = None
                 if semantic and self.current(event,revision):
                     feature = semantic['id']
-                    if feature == 'summary':
+                    event_request = not private and wants_event_recall(parsed.text, has_quote=bool(quote))
+                    if feature == 'summary' and not event_request:
                         parsed.text = '/群总结 '+str(semantic['days'])
             if feature in {'send-file','send-link'}:
                 result = await self.file_commands.handle(event,parsed.text,current=lambda:self.chat_active(event,revision))
@@ -525,8 +528,10 @@ class Bot:
             quoted = {'name': author.get('card') or author.get('nickname', ''), 'text': parse_message(quote.get('message', ''), self.onebot.self_id, preserve_newlines=True).text}
         focus = build_reply_focus(event, parsed.text, sender.get('card') or sender.get('nickname', ''), quoted,
                                   str((quote or {}).get('user_id', (quote or {}).get('sender', {}).get('user_id', ''))) == self.onebot.self_id, history)
-        plan = plan_reply(incoming_len=measure_text(parsed.text), backlog_len=backlog_length(history[:-1]),
-                          max_lines=settings.get('replyMaxLines') or self.config.number('REPLY_MAX_LINES', 3),
+        group_chat = bool(event.get('group_id'))
+        max_lines = 1 if group_chat else settings.get('replyMaxLines') or self.config.number('REPLY_MAX_LINES', 3)
+        plan = plan_reply(incoming_len=measure_text(parsed.text), backlog_len=0 if group_chat else backlog_length(history[:-1]),
+                          max_lines=max_lines,
                           line_max_chars=settings.get('lineMaxChars') or self.config.number('REPLY_LINE_MAX_CHARS', 40),
                           match_enabled=self.config.enabled('REPLY_LENGTH_MATCH'), long_mode=question,
                           min_budget=self.config.number('REPLY_MIN_BUDGET', 0), rand=self.rand)
@@ -537,15 +542,29 @@ class Bot:
         prompt = build_chat_prompt(self.config.persona(settings.get('persona', '')), custom_prompt=settings.get('customPrompt', ''),
                                    old_memory=self.long_memory.text(key, parsed.text) if self.long_memory else '',
                                    today_note=self.daily_ping.today_note(key) if self.daily_ping else '',
-                                   long_mode=question, web_enabled=bool(self.web_search), custom_rules=profile.get('conversationRules') or self.config.get('CONVERSATION_RULES'))
-        prompt += current_message_hint(event)+focus['hint']+shape_hint(plan)+decoration_hint(decoration,decoration_kind,preset)
+                                   long_mode=question, web_enabled=bool(self.web_search), group_chat=group_chat,
+                                   custom_rules=profile.get('conversationRules') or self.config.get('CONVERSATION_RULES'))
+        prompt += current_message_hint(event)+focus['hint']+decoration_hint(decoration,decoration_kind,preset)
         if official(self.config):
             prompt += '\n【实际通道能力】当前为QQ开放平台机器人。仅可在有效被动窗口回复文字、图片；不具备本程序已验证的禁言、拍一拍、成员角色列表、完整群历史、文件或音乐卡片能力。不要声称执行过这些操作。内部数字编号不是QQ号，群成员OpenID与私聊OpenID不能互认身份。普通QQ表情标记只会按文字发出。'
         if question:prompt += QUESTION_HINT
         if not question and self.sticker_policy.allowed(event, store):
             inventory = [{k: v.get(k) for k in ('id', 'name', 'keywords', 'description', 'scenes')} for v in store.items]
             prompt += '\n【可用贴纸】'+json.dumps(inventory, ensure_ascii=False)+'\n先写完整文字，可在末尾用[贴纸:名称或相近标签]选含义相近的图。按整段对话和回复态度选，不能只抓关键词，不选相反或冒犯含义；安慰、冲突、生死话题谨慎。不自行抽概率，程序整段只抽一次。图片尚未发送，不能声称已经送达。没有合适的可不选。'
-        messages = focus_model_history(history, focus)
+        event_answer = False
+        if (group_chat and direct and not proactive and not official(self.config)
+                and wants_event_recall(parsed.text, question_mode=question, has_quote=bool(quote))):
+            try:
+                recalled = await self.event_recall.recall(event, parsed.text, quote=quote, current=active)
+                prompt += recalled.get('prompt', '')
+                event_answer = recalled.get('status') == 'found'
+            except Exception:
+                prompt += '\n\n【特定事件取证状态】本次读取原始聊天记录失败，无法核对具体经过；请明确告诉对方暂时查不到，请其补充时间或当事人，不得按长期印象编造。'
+        if event_answer:
+            prompt += '\n\n【这轮群聊】把查到的经过说明完整，必要时在同一条消息里分段。引用原话时保留其中的标点和表情。'
+        else:
+            prompt += shape_hint(plan, group_chat=group_chat, proactive=proactive)
+        messages = focus_model_history(history, focus, group_chat=group_chat)
         sources = list(parsed.images)
         forwarded = await expand_forward_records(event.get('message',event.get('raw_message')),self.onebot)
         if forwarded['found']:
@@ -628,12 +647,12 @@ class Bot:
             reply = '这次没有找到适合发送的表情包。' if requested else re.sub(r'[^。！？!?\n]*(?:表情包|图片|图).{0,12}(?:来[啦了咯]|拿去|收好)[^。！？!?\n]*[。！？!?]?', '', reply).strip()
             if not reply or claims_sticker_delivery(reply):
                 reply = '这次先用文字回复。'
-        lines = shape_reply(reply, plan)
-        if not question:
-            if decoration:
+        lines = shape_reply(reply, plan, single_message=group_chat)
+        if not question and not event_answer:
+            if decoration and not group_chat:
                 lines = ensure_decoration(lines,parsed.text,kind=decoration_kind,rand=self.rand,preset=preset)
             lines = limit_decoration_lines(lines, 1 if decoration else 0, rand=self.rand)
-        elif lines:
+        elif question and lines:
             lines[-1] = timing_suffix(lines[-1], (time.monotonic()-started)*1000, question_mode=True, enabled=self.config.enabled('REPLY_TIMING_ENABLED', False))
         lock = self.reply_locks.setdefault(key, asyncio.Lock())
         await self.pause(max(pacing_seconds(self.config,reply),typing_delay_seconds(self.config.number('HUMAN_DELAY_MIN_MS',600),self.config.number('HUMAN_DELAY_MAX_MS',2500),rand=self.rand)))

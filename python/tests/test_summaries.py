@@ -24,6 +24,34 @@ def message(id, at, seq=None, author=11):
 
 
 class HistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_snowluma_signed_history_cursor_and_fixed_head_including_same_second(self):
+        calls = []
+        def row(id, at, seq):
+            return {**message(id, at, seq), 'real_seq': seq}
+        initial = [row(-63, 130, 63), row(-52, 128, 52), row(-34, 128, 34)]
+        class Protocol:
+            self_id = '10'; timeline = Timeline()
+            async def api(self, action, params, **options):
+                calls.append(params)
+                cursor = params.get('message_id')
+                if cursor is None:
+                    return {'messages': initial}
+                if cursor == -63:
+                    # A later result exposes one backfilled row and a newer row.
+                    return {'messages': [row(-64, 130, 64), *initial, row(-41, 128, 41)]}
+                if cursor == -34:
+                    return {'messages': [row(-34, 128, 34), row(-22, 110, 22), row(-11, 100, 11)]}
+                self_outer.assertEqual(cursor, -11)
+                return {'messages': [row(-11, 100, 11), row(-10, 100, 10), row(-9, 99, 9)]}
+        self_outer = self
+        result = await SummaryHistory(Protocol(), pause=no_pause, snowluma=True).backfill(100, 100, 130, include_self=True)
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['rounds'], 3)
+        self.assertEqual({r['id'] for r in result['records'] if r['time'] >= 100}, {'-52', '-41', '-34', '-22', '-11', '-10'})
+        self.assertNotIn(-64, {r['message_id'] for r in result['rawMessages']})
+        self.assertEqual([call.get('message_id') for call in calls], [None, -34, -11, -63, -34, -11, -63, -34, -11])
+        self.assertTrue(all(call.get('reverse_order') is True and 'message_seq' not in call for call in calls[1:]))
+
     async def test_start_boundary_requires_second_stable_scan(self):
         calls = []
         class Protocol:
@@ -115,6 +143,26 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.service.trigger([100]); await self.service.wait()
         self.assertEqual(self.service.progress.get(100)['status'], 'failed')
         self.assertFalse(self.calls); self.assertFalse(self.sent)
+
+    async def test_snowluma_partial_history_retries_and_only_publishes_verified_statistics(self):
+        self.service.snowluma = True
+        self.text = self.text.replace('明天测试记得准备演示" —— 甲', '这句话并不存在" —— 甲')
+        backfills = []
+        async def incomplete(*args, **kwargs):
+            backfills.append(args)
+            return {'complete': False, 'records': self.records}
+        self.service.history.backfill = incomplete
+        self.service.trigger([100]); await self.service.wait()
+        progress = self.service.progress.get(100)
+        self.assertEqual(len(backfills), 3)
+        self.assertEqual(progress['status'], 'success')
+        self.assertTrue(progress['historyPartial'])
+        self.assertEqual(progress['resultKind'], 'statistics')
+        blocks = [node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages']]
+        self.assertIn('部分历史', blocks[0])
+        self.assertIn('统计版', blocks[0])
+        self.assertTrue(any('未覆盖完整时段' in block for block in blocks))
+        self.assertFalse(any('这句话并不存在' in block for block in blocks))
 
     async def test_uncertain_send_blocks_blind_new_generation(self):
         async def unknown(*args, **kwargs): self.sent.append('unknown'); return {}

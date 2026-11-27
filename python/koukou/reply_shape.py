@@ -176,10 +176,10 @@ def split_one_line(text, max_lines, line_cap):
     return parts
 
 
-def shape_reply(raw, plan=None, *, long_mode=None):
+def shape_reply(raw, plan=None, *, long_mode=None, single_message=False):
     value = _text(raw).strip()
-    if long_mode is True or long_mode is None and _get(plan, "long_mode", False):
-        # Keep code, numbering, blank lines and full derivations intact in /Q.
+    if single_message or long_mode is True or long_mode is None and _get(plan, "long_mode", False):
+        # Retain authored paragraph boundaries in the same message.
         return [value] if value else []
     maximum = max(1, _get(plan, "lines", 1))
     cap = max(8, _get(plan, "per_line_cap", _get(plan, "line_max_chars", 40)))
@@ -233,10 +233,20 @@ def ensure_decoration(lines, source_text="", *, kind="persona", rand=random.rand
     return values
 
 
-def shape_hint(plan):
+def shape_hint(plan, *, group_chat=False, proactive=False):
     target, lines, budget, maximum = (_get(plan, name) for name in ["target_len", "lines", "budget", "line_max_chars"])
     if _get(plan, "long_mode", False):
         return "\n\n【本次解题要求】完整解答本题，保留必要的推导、步骤、公式和代码，不按日常篇幅目标截断。"
+    if group_chat:
+        approach = ("主动接话时，只挑眼前话题里一个确实值得接的点。短反应也可以，"
+                    "不要接管讨论或靠追问把话题引向自己。" if proactive else
+                    "对方在问事就先给有用的答案；对方只是分享或吐槽，就接住一个具体点。"
+                    "只有确实需要澄清时才问。")
+        return (f"\n\n【这轮群聊】把你想说的内容当作一条QQ消息。{approach}"
+                f"日常接话以 {budget} 字以内作为参考，没有最低字数；需要解释时把意思说完。"
+                "别人已经说清楚的内容直接承接。实际发生过的经历只按已知事实说，"
+                "不为了接梗编造自己玩过、去过、见过或会去做什么。"
+                "不确定的细节可以略过；它确实关系到问题时，才简短说明不确定。说完就停。")
     per_line = max(4, min(maximum, _round(budget/max(1, lines))))
     if lines <= 1:
         lo = max(3, _round(budget*.6))

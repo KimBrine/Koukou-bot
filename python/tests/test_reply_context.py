@@ -5,6 +5,7 @@ from koukou.context import (build_chat_prompt, build_reply_focus, conversation_r
                             current_message_hint, focus_model_history, model_history, snapshot_history,
                             strip_internal_reply_metadata)
 from koukou.rate_limit import RateLimiter
+from koukou.event_recall import wants_event_recall
 from koukou.reply_shape import (backlog_length, content_length, decoration_hint, ensure_decoration,
     has_decoration, limit_decoration_lines, measure_text, pick_decoration_kind, plan_reply,
     shape_hint, shape_reply, strip_decoration, timing_suffix)
@@ -87,6 +88,20 @@ class ReplyContextTests(unittest.TestCase):
         result = model_history([{"role": "assistant", "content": "【历史消息 时间未知】完整的答案。"}])
         self.assertEqual(result, [{"role": "assistant", "content": "完整的答案。"}])
 
+    def test_old_group_reply_fragments_are_seen_as_one_turn(self):
+        records = [self.history[0], self.history[1], dict(self.history[1], content="补充。"),
+                   dict(self.history[1], content="另一轮。", replyToMessageId="9"), self.history[2]]
+        model = model_history(records, group_chat=True)
+        self.assertEqual([row["role"] for row in model], ["user", "assistant", "assistant", "user"])
+        self.assertEqual(model[1]["content"], self.history[1]["content"] + "\n补充。")
+        self.assertEqual(records[2]["content"], "补充。")
+
+    def test_event_history_is_reserved_for_actual_event_questions(self):
+        self.assertFalse(wants_event_recall("怎么啦"))
+        self.assertFalse(wants_event_recall("/群总结 2"))
+        self.assertTrue(wants_event_recall("你们昨天在吵什么"))
+        self.assertTrue(wants_event_recall("怎么回事", has_quote=True))
+        self.assertFalse(wants_event_recall("你们昨天在吵什么", question_mode=True))
 
 class ReplyShapeTests(unittest.TestCase):
     def test_complete_over_budget_paragraph_is_not_truncated(self):

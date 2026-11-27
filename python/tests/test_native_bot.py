@@ -49,6 +49,29 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output[0].endswith("被截断。"))
         self.assertEqual(len(self.memory.get("g200000002")), 2)
 
+    async def test_busy_group_context_does_not_force_three_bubbles(self):
+        previous = "之前的讨论用于理解背景。"
+        for index in range(28):
+            self.memory.push("g200000002", "user", previous, time=(time.time()-5)*1000,
+                             messageId=100+index, userId=str(200000020+index%3))
+        output = "这一点确实得问店员。\n要是赶时间，可以先看门口公告。"
+        prompts = self.calls
+
+        class Model:
+            async def chat(self, prompt, messages, **kwargs):
+                prompts.append((prompt, messages))
+                return output
+
+        self.bot.model = Model()
+        self.bot.settings["g200000002"] = {"replyMaxLines": 5, "lineMaxChars": 40}
+        await self.bot.handle(self.event("还分两种"))
+        self.assertEqual(self.output, [output])
+        (prompt, messages), = prompts
+        self.assertIn("主动接话时，只挑", prompt)
+        self.assertIn("13 字以内作为参考，没有最低字数", prompt)
+        self.assertNotIn("请写满一些", prompt)
+        self.assertTrue(any(previous in item["content"] for item in messages))
+
     async def test_quiet_records_without_replies_or_plus_one(self):
         self.config.values.update(QUIET_HOURS="00:00-24:00", AUTO_PLUS_ONE_ENABLED="1")
         await self.bot.handle(self.event(id=1)); await self.bot.handle(self.event(id=2))
