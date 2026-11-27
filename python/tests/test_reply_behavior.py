@@ -94,10 +94,13 @@ class TypingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p['event_type'] for _,p in self.calls],[1,0])
 
     async def test_cancel_clears_indicator_but_account_switch_does_not_touch_new_account(self):
+        entered = asyncio.Event()
         async def pending():
-            async with self.behavior.typing({'user_id':2}):await asyncio.Event().wait()
+            async with self.behavior.typing({'user_id':2}):
+                entered.set()
+                await asyncio.Event().wait()
         work=asyncio.create_task(pending())
-        while not self.calls:await asyncio.sleep(0)
+        await asyncio.wait_for(entered.wait(), 5)
         work.cancel()
         with self.assertRaises(asyncio.CancelledError):await work
         self.assertEqual(self.calls[-1][1]['event_type'],0)
