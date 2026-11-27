@@ -4,7 +4,9 @@ import unicodedata
 from .state import read_json, write_json
 from .transport_policy import official, UNAVAILABLE_FEATURES, unavailable
 
-RESERVED = {"q", "help", "帮助", "指令", "命令", "py", "群总结", "群聊总结", "今日总结", "每日总结",
+MAX_SUMUP_MESSAGES = 10000
+
+RESERVED = {"q", "help", "帮助", "指令", "命令", "py", "群总结", "群聊总结", "今日总结", "每日总结", "sumup",
             "清除记忆", "清空记忆", "重置记忆", "id_check", "id_check_kick", "发文件", "发链接", "点歌"}
 BUILTINS = [
     ("help", "指令帮助", "/help", "none"), ("question", "认真解题", "/Q 问题", "required"),
@@ -242,4 +244,10 @@ class CommandRegistry:
 
     def help(self, event):
         items = [item for item in [*self.all(), *self.custom()] if self.allowed(item, event)]
-        return "📋 当前会话的指令\n\n" + "\n\n".join(f"{index}. {item['trigger']}\n   {item['name']}" for index, item in enumerate(items, 1)) + "\n\n群聊请@机器人；调用权限与寂静时段规则仍然生效。"
+        entries = []
+        for index, item in enumerate(items, 1):
+            trigger = item['trigger']
+            if item.get('id') == 'summary' and event.get('group_id'):
+                trigger += '\n   @机器人 /sumup [消息数]'
+            entries.append(f"{index}. {trigger}\n   {item['name']}")
+        return "📋 当前会话的指令\n\n" + "\n\n".join(entries) + "\n\n群聊请@机器人；调用权限与寂静时段规则仍然生效。"

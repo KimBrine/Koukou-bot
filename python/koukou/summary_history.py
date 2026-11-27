@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -50,6 +51,115 @@ class SummaryHistory:
     def __init__(self, onebot, *, unrestricted=True, pause=asyncio.sleep, snowluma=False):
         self.onebot, self.unrestricted, self.pause = onebot, unrestricted, pause
         self.snowluma = snowluma
+
+    async def latest_count(self, group, count, *, before_id, before_time=None):
+        """Return the latest verified member messages before the command itself."""
+        if type(count) is not int or count < 1:
+            raise ValueError('群总结的消息条数必须是正整数')
+        command_id = int(before_id)
+        if not command_id:
+            raise ValueError('无法确认群总结指令的消息编号')
+        cutoff = float(before_time or 0)
+        if not math.isfinite(cutoff) or cutoff < 0:
+            raise ValueError('无法确认群总结指令的时间')
+        account = str(self.onebot.self_id)
+        identity = (account, self.onebot.timeline.session)
+        cursor_key = 'message_id' if self.snowluma else 'message_seq'
+        reverse_key = 'reverse_order' if self.snowluma else 'reverseOrder'
+        page_size = min(200, max(20, count+1))
+        records, seen_ids = [], {str(command_id)}
+        pages = 0
+
+        def same_session():
+            return identity == (str(self.onebot.self_id), self.onebot.timeline.session)
+
+        def result(reason):
+            return {'records': list(reversed(records)), 'complete': not reason, 'reason': reason,
+                    'pages': pages, 'requestedCount': count}
+
+        async def read(cursor):
+            nonlocal pages
+            if not same_session():
+                raise RuntimeError('历史读取期间账号或连接变化')
+            params = {'group_id': int(group), 'count': page_size}
+            if cursor is not None:
+                params.update({cursor_key: cursor, reverse_key: True})
+            try:
+                data = await self.onebot.api('get_group_msg_history', params, timeout=60)
+            except TimeoutError:
+                await self.pause(.7)
+                if not same_session():
+                    raise RuntimeError('历史读取期间账号或连接变化')
+                data = await self.onebot.api('get_group_msg_history', params, timeout=60)
+            if not same_session():
+                raise RuntimeError('历史读取期间账号或连接变化')
+            pages += 1
+            if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
+                raise ValueError('QQ历史接口返回格式无效')
+            rows = {}
+            for message in data['messages']:
+                record = record_message(message)
+                sequence = int(message.get('real_seq') or message.get('message_seq') or 0)
+                if (sequence < 1 or not math.isfinite(record['time']) or record['time'] <= 0
+                        or message.get('group_id', group) not in (group, str(group), int(group))):
+                    raise ValueError('群历史缺少有效的序号、时间或群号')
+                previous = rows.get(sequence)
+                if previous and previous[1]['id'] != record['id']:
+                    raise ValueError('群历史同一序号返回了不同消息')
+                rows[sequence] = (int(message.get(cursor_key) or 0), record)
+            return sorted(rows.items(), reverse=True)
+
+        def command_sequence(rows):
+            return next((sequence for sequence, (_, record) in rows if record['id'] == str(command_id)), None)
+
+        try:
+            first = []
+            if self.snowluma:
+                try:
+                    first = await read(command_id)
+                except Exception as error:
+                    if not re.search(r'消息.*不存在|message.*(?:not found|does not exist)', str(error), re.I):
+                        raise
+            anchored = command_sequence(first)
+            page = first if anchored is not None else await read(None)
+            expected = None
+            used_cursors = set()
+            for _ in range(64):
+                if not page:
+                    return result('history_unverified' if expected is not None else 'anchor_missing')
+                if expected is None:
+                    anchored = command_sequence(page)
+                    if anchored is not None:
+                        expected = anchored - 1
+                    elif cutoff and min(row['time'] for _, (_, row) in page) < cutoff:
+                        return result('anchor_missing')
+                if expected is not None:
+                    for seq, (_, record) in page:
+                        if seq > expected:
+                            continue
+                        # SnowLuma can fall back to cached rows without saying
+                        # so. A sequence gap is not proof that QQ has no message.
+                        if seq != expected or record['id'] in seen_ids or cutoff and record['time'] > cutoff:
+                            return result('history_unverified')
+                        expected -= 1
+                        seen_ids.add(record['id'])
+                        if record['userId'] != account:
+                            records.append(record)
+                            if len(records) == count:
+                                return result('')
+                    if expected == 0:
+                        return result('history_exhausted')
+                cursor = page[-1][1][0]
+                if not cursor or cursor in used_cursors:
+                    return result('history_unverified' if expected is not None else 'anchor_missing')
+                used_cursors.add(cursor)
+                page = await read(cursor)
+            return result('history_unverified')
+        except Exception:
+            if not same_session():
+                records.clear()
+                return result('connection_changed')
+            return result('api_failed')
 
     async def backfill(self, group, start, end, count=300, include_self=False):
         items, pages, reached, failed, complete = {}, 0, False, False, False

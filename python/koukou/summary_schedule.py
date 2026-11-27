@@ -130,8 +130,11 @@ class SummarySchedule:
         seen = set() if seen is None else seen
         parsed = parse_message(raw)
         formatted_day = re.sub(r'^(\d{4})-(\d{2})-(\d{2})$', r'\1年\2月\3日', day)
+        if re.search(r'群聊日常分析报告（最近 \d+ 条消息）', parsed.text):
+            return 'count_report'
         if '群聊日常分析报告' in parsed.text and (formatted_day in parsed.text or day in parsed.text):
             return 'sent'
+        count_report = False
         uncertain = bool(re.search(r'📊\s*基础统计|💬\s*热门话题|🏆\s*群友称号|💬\s*群圣经', parsed.text))
         uncertain |= any(s.get('type') in {'json', 'xml', 'markdown', 'node'} for s in segments(raw) if isinstance(s, dict))
         for segment in parsed.forwards:
@@ -158,7 +161,10 @@ class SummarySchedule:
                 result = await self.inspect_content(data.get('message', data.get('content')), day, depth+1, seen)
                 if result == 'sent':
                     return result
+                count_report |= result == 'count_report'
                 uncertain |= result == 'unknown'
+        if count_report:
+            return 'count_report'
         return 'unknown' if uncertain else 'absent'
 
     async def verify_not_sent(self, group, day):

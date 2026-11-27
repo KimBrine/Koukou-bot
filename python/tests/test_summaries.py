@@ -144,6 +144,61 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.progress.get(100)['status'], 'failed')
         self.assertFalse(self.calls); self.assertFalse(self.sent)
 
+    async def test_count_report_uses_fixed_window_and_standard_forward_format(self):
+        # 2026-01-02 00:00 in China falls between these two records.
+        self.records[0]['time'], self.records[1]['time'] = 1767283199, 1767283200
+        requests = []
+        async def latest_count(group, count, **kwargs):
+            requests.append((group, count, kwargs))
+            return {'complete': True, 'reason': '', 'records': self.records}
+        self.service.history.latest_count = latest_count
+        prompts = []
+        outer = self
+        class Model:
+            async def chat(self, prompt, messages, **kwargs):
+                prompts.append((prompt, messages[0]['content']))
+                return outer.text
+        self.service.model = Model()
+        def daily_receipt(_):
+            self.fail('A count report must not mark the scheduled day as delivered')
+        self.service.schedule.before_send = daily_receipt
+        options = dict(message_count=2, anchor_message_id=-123, anchor_time=1767283201)
+        self.service.trigger([100], **options)
+        self.assertEqual(self.service.trigger([100], **options)['busy'], [100])
+        await self.service.wait()
+        self.assertEqual(requests, [(100, 2, {'before_id': '-123', 'before_time': 1767283201.0})])
+        self.assertEqual(self.service.progress.get(100)['status'], 'success')
+        self.assertEqual(self.sent[0][0], 'send_group_forward_msg')
+        blocks = [node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages']]
+        self.assertIn('2026年01月01日 ~ 2026年01月02日', blocks[0])
+        self.assertIn('消息总数: 2', blocks[1])
+        for heading in ('💬 热门话题', '🏆 群友称号', '💬 群圣经'):
+            self.assertTrue(any(heading in block for block in blocks))
+        self.assertIn('请求之前最近 2 条消息', prompts[0][0])
+        self.assertIn('[01-01 23:59]', prompts[0][1])
+        self.assertIn('[01-02 00:00]', prompts[0][1])
+
+    async def test_unverified_count_is_not_replaced_by_a_daily_report(self):
+        async def latest_count(*args, **kwargs):
+            return {'complete': False, 'reason': 'history_unverified', 'records': self.records}
+        self.service.history.latest_count = latest_count
+        self.service.trigger([100], message_count=100, anchor_message_id=123)
+        await self.service.wait()
+        self.assertEqual(self.service.progress.get(100)['status'], 'failed')
+        self.assertFalse(self.calls)
+        self.assertFalse(self.sent)
+
+    async def test_confirmed_count_shortfall_is_labeled(self):
+        async def latest_count(*args, **kwargs):
+            return {'complete': False, 'reason': 'history_exhausted', 'records': self.records}
+        self.service.history.latest_count = latest_count
+        self.service.trigger([100], message_count=100, anchor_message_id=123)
+        await self.service.wait()
+        self.assertEqual(self.service.progress.get(100)['status'], 'success')
+        blocks = [node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages']]
+        self.assertIn('消息总数: 2', blocks[1])
+        self.assertIn('请求最近 100 条消息，可读取的历史只有 2 条', blocks[2])
+
     async def test_snowluma_partial_history_retries_and_only_publishes_verified_statistics(self):
         self.service.snowluma = True
         self.text = self.text.replace('明天测试记得准备演示" —— 甲', '这句话并不存在" —— 甲')

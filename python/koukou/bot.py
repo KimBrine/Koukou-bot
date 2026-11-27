@@ -8,7 +8,7 @@ from .messages import chat_key, parse_message, quiet_hour, repeat_fingerprint, r
 from .models import clean_reply, ModelError
 from .plugins import decode_result
 from .policy import decide_reply
-from .commands import CommandRegistry
+from .commands import CommandRegistry, MAX_SUMUP_MESSAGES, split_request
 from .actions import Actions
 from .media import MediaDelivery, DeliveryUncertain
 from .sessions import Sessions
@@ -312,6 +312,15 @@ class Bot:
         if private and not self.private_allowed(event["user_id"]):
             return
         settings = self.settings.get(key, {})
+        request = split_request(parsed.text)
+        if request and request[0] == 'sumup':
+            if not private and parsed.at_bot and self.chat_active(event, revision):
+                if official(self.config):
+                    if event.get('_official_directed'):
+                        await self.send(event, unavailable('summary'), revision)
+                else:
+                    await self.respond_count_summary(event, request[1], revision)
+            return
         plus_one = self.commands.allowed(self.commands.get('auto-plus-one'),event) if self.commands else self.config.enabled('AUTO_PLUS_ONE_ENABLED',False)
         if not followup and not private and plus_one and int(event["group_id"]) in self.config.ids("WHITELIST_GROUPS"):
             fingerprint = repeat_fingerprint(event.get("message", event.get("raw_message")))
@@ -483,6 +492,31 @@ class Bot:
         finally:
             if proactive:
                 self.inflight.discard(key)
+
+    async def respond_count_summary(self, event, args, revision):
+        allowed = (self.commands.allowed(self.commands.get('summary'), event) if self.commands
+                   else int(event['user_id']) in self.config.ids('ADMIN_USERS'))
+        if not allowed:
+            await self.send(event, '此指令未在当前会话启用，或需要管理员权限。', revision)
+            return
+        digits = args.strip()
+        count = int(digits) if re.fullmatch(r"[0-9]{1,5}", digits) else 0
+        if not 1 <= count <= MAX_SUMUP_MESSAGES:
+            await self.send(event, f'用法：@机器人 /sumup [消息数]。请输入 1～{MAX_SUMUP_MESSAGES} 的整数。', revision)
+            return
+        if not self.summaries:
+            await self.send(event, '群总结服务当前不可用，未提交任务。', revision)
+            return
+        try:
+            result = self.summaries.trigger([event['group_id']], message_count=count,
+                                            anchor_message_id=event.get('message_id'), anchor_time=event.get('time'))
+        except ValueError as error:
+            await self.send(event, '未提交群总结：' + str(error), revision)
+            return
+        if result['busy']:
+            await self.send(event, '本群已有群总结任务，进度可以在控制台查看。', revision)
+            return
+        await self.send(event, f'已提交最近 {count} 条消息的群总结任务，可以在控制台查看进度。', revision)
 
     def chat_active(self, event, revision):
         key = chat_key(event)

@@ -217,6 +217,17 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.schedule.verify_not_sent(100, self.day)); self.assertTrue(self.schedule.has_delivered(self.day, 100))
         self.assertTrue(self.schedule.state['deliveries'][self.day+':100']['verifiedFromHistory'])
 
+    async def test_count_report_in_history_does_not_satisfy_daily_schedule(self):
+        async def api(*args, **kwargs):
+            return {'messages': [
+                node('🎯 群聊日常分析报告（最近 20 条消息）\n📅 2026年10月25日'),
+                node('📊 基础统计\n• 消息总数: 20'),
+            ]}
+        self.protocol.api = api
+        self.history['rawMessages'] = [{'user_id':10, 'message_id':99, 'time':self.at-10, 'message':[forward('count-report')]}]
+        self.assertTrue(await self.schedule.verify_not_sent(100, self.day))
+        self.assertFalse(self.schedule.has_delivered(self.day, 100))
+
     async def test_unknown_send_stays_blocked_even_when_history_currently_looks_empty(self):
         key = self.schedule.before_send(100)
         self.assertFalse(await self.schedule.verify_not_sent(100, self.day))

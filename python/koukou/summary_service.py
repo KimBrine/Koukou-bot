@@ -2,10 +2,12 @@
 import asyncio
 from datetime import timedelta
 import json
+import math
 import re
 import time
 from pathlib import Path
 from .messages import quiet_hour
+from .commands import MAX_SUMUP_MESSAGES
 from .sessions import digest
 from .state import read_json, write_json
 from .summary_basics import SummaryProgress, content_profile, parse_summary_format, summary_stats
@@ -33,24 +35,32 @@ def replace_names(blocks, records):
     return replace_topic_references(blocks, build_name_index(records=records))
 
 
-def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False):
-    title = '🎯 群聊日常分析报告' + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
+def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False, requested_count=None):
+    scope = f'（最近 {requested_count} 条消息）' if requested_count is not None else ''
+    title = '🎯 群聊日常分析报告' + scope + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
     blocks = [title, stats_block(stats)]
     if partial:
-        blocks.append('⚠️ 历史未覆盖完整时段。本报告的统计和内容仅依据本次可核验的消息。')
+        if requested_count is None:
+            blocks.append('⚠️ 历史未覆盖完整时段。本报告的统计和内容仅依据本次可核验的消息。')
+        else:
+            blocks.append(f'⚠️ 请求最近 {requested_count} 条消息，可读取的历史只有 {stats["total"]} 条。本报告依据这部分记录。')
     blocks.extend(replace_topic_references(parse_summary_format(text)['blocks'], name_index if name_index is not None else build_name_index(records=records)))
     return blocks
 
 
-def build_prompt(config, days, label, stats, profile, *, persona_name=None, partial=False):
+def build_prompt(config, days, label, stats, profile, *, persona_name=None, partial=False, count_mode=False):
     limit = len(stats['users']) if config.enabled('SUMMARY_UNRESTRICTED', True) else max(3, min(50, int(config.number('SUMMARY_USER_ROWS', 20))))
     user_table = '\n'.join(f"- {u['name']}（QQ {u['userId']}）：发言 {u['count']} 条｜平均 {u['avgChars']:g} 字｜表情占比 {u['emojiRatio']:g}｜回复比例 {u['replyRatio']:g}" for u in stats['users'][:limit])
     guide = format_content_guide(profile)
-    values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': '今天' if days == 1 else f'最近 {days} 天', **stats}
+    scope = ('请求之前最近 ' + str(stats['total']) + ' 条消息所覆盖的范围' if count_mode
+             else '今天' if days == 1 else f'最近 {days} 天')
+    values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': scope, **stats}
     prompt = re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
     if persona_name:
         prompt += f'\n\n【人格口吻】以当前人格「{persona_name}」平时的口吻归纳，保持自然简洁。可偶尔在自己的正文和点评中用一处合适的语气词或装饰，严肃内容保持分寸。三个标题、昵称和引号内的原话保持原样。'
-    if partial:
+    if count_mode:
+        prompt += '\n\n【记录范围】这些记录按消息条数截取，首尾日期仅说明采样范围。三个小节都只依据这批消息，不把它们当成全天记录。'
+    elif partial:
         prompt += '\n\n【记录范围】这些是可回溯的部分历史。只能归纳其中可核验的讨论，不推断缺失时段，不把局部情况写成全天的结论。'
     return prompt
 
@@ -80,7 +90,16 @@ class SummaryService:
         self.schedule.start()
 
     async def read_evening_history(self, group, start):
-        return await self.history.backfill(group, start, int(self.now()), count=300, include_self=True)
+        history = await self.history.backfill(group, start, int(self.now()), count=300, include_self=True)
+        prefix = str(self.onebot.self_id) + ':'
+        counted_ids = {str(item['messageId']) for token, item in self.receipts.items()
+                       if token.startswith(prefix) and item.get('groupId') == group and item.get('status') == 'confirmed'
+                       and item.get('messageCount') is not None and item.get('messageId')}
+        if counted_ids and isinstance(history.get('rawMessages'), list):
+            history['rawMessages'] = [item for item in history['rawMessages']
+                                      if (str(item.get('user_id')) != str(self.onebot.self_id)
+                                          or str(item.get('message_id')) not in counted_ids)]
+        return history
 
     async def run_scheduled(self, group, *, scheduled=True, schedule_day='', schedule_time='', statistics=False):
         if group in self.running or self.stopped:
@@ -97,10 +116,27 @@ class SummaryService:
     def groups(self):
         return sorted(self.config.ids('SUMMARY_GROUPS') or self.config.ids('WHITELIST_GROUPS'))
 
-    def trigger(self, groups=None, days=1, dry_run=False, statistics=False):
+    def trigger(self, groups=None, days=1, dry_run=False, statistics=False, *,
+                message_count=None, anchor_message_id=None, anchor_time=None):
         if self.stopped:
             raise ValueError('群总结服务已关闭')
         groups = self.groups() if groups is None else list(groups)
+        count_request = None
+        if message_count is not None:
+            if type(message_count) is not int or not 1 <= message_count <= MAX_SUMUP_MESSAGES:
+                raise ValueError(f'消息数必须是 1～{MAX_SUMUP_MESSAGES} 的整数')
+            anchor_id = str(anchor_message_id)
+            if (len(groups) != 1 or not re.fullmatch(r'-?[0-9]{1,20}', anchor_id)
+                    or int(anchor_id) == 0):
+                raise ValueError('无法定位这条 /sumup 指令对应的历史位置')
+            if anchor_time is not None:
+                try:
+                    anchor_time = float(anchor_time)
+                except (ValueError, TypeError, OverflowError):
+                    raise ValueError('无法定位这条 /sumup 指令的发送时间') from None
+                if not math.isfinite(anchor_time) or anchor_time <= 0:
+                    raise ValueError('无法定位这条 /sumup 指令的发送时间')
+            count_request = (message_count, anchor_id, anchor_time)
         busy = []
         for group in groups:
             if not str(group).isdecimal() or not 0 < int(group) <= 9007199254740991:
@@ -108,9 +144,9 @@ class SummaryService:
             group = int(group)
             if group in self.running:
                 busy.append(group); continue
-            self.running.add(group)
             job = self.progress.start(group, days=max(1, min(30, int(days))))
-            task = asyncio.create_task(self.run(group, job, dry_run, statistics))
+            self.running.add(group)
+            task = asyncio.create_task(self.run(group, job, dry_run, statistics, count_request=count_request))
             self.tasks.add(task); task.add_done_callback(self.tasks.discard)
         return {'ok': True, 'groups': groups, 'busy': busy, 'progress': list(self.progress.items.values())}
 
@@ -124,7 +160,8 @@ class SummaryService:
             task.cancel()
         await asyncio.gather(*list(self.tasks), return_exceptions=True)
 
-    async def run(self, group, job, dry_run=False, statistics=False, *, scheduled=False, schedule_day='', schedule_time=''):
+    async def run(self, group, job, dry_run=False, statistics=False, *, scheduled=False, schedule_day='', schedule_time='',
+                  count_request=None):
         id, key, account = job['jobId'], 'g'+str(group), self.onebot.self_id
         persona = None
         revision = getattr(self.config, 'persona_revision', 0)
@@ -140,36 +177,38 @@ class SummaryService:
                 raise ValueError('本群存在发送结果不明的报告，请先核对QQ；未重复生成或发送')
             async with self.generate_lock:
                 deadline = SummaryDeadline(self.config)
-                end = int(self.now()); end_date = china_date(end)
-                start_date = end_date.replace(hour=0, minute=0, second=0, microsecond=0)-timedelta(days=job['days']-1)
-                start = int(start_date.timestamp()); start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
-                captured = self.archive.read(group, [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(job['days'])])
-                history_session = self.onebot.timeline.session if self.snowluma else None
-                history = await deadline.wait(self.history.backfill(group, start, end, count=job['days']*300))
-                observed = list(history['records'])
-                if self.snowluma:
-                    for attempt in range(2):
-                        if history['complete']:
-                            break
-                        await deadline.wait(self.pause(8))
+                days = job['days']
+                requested_count = None
+                if count_request is None:
+                    records, start_key, end_key, partial = await self.read_day_records(group, days, deadline, active)
+                    if records is None:
+                        update('history', '历史记录未确认完整，本次没有发布报告。', 'failed'); return
+                else:
+                    requested_count, before_id, before_time = count_request
+                    update('history', f'正在核对指令之前最近 {requested_count} 条消息')
+                    history_session = self.onebot.timeline.session
+                    history = await deadline.wait(self.history.latest_count(group, requested_count, before_id=before_id, before_time=before_time))
+                    if history['reason'] in {'anchor_missing', 'api_failed'}:
+                        await deadline.wait(self.pause(.7))
                         if not active() or self.onebot.timeline.session != history_session:
                             raise ValueError('历史读取期间账号或连接变化，未发送报告')
-                        history = await deadline.wait(self.history.backfill(group, start, end, count=job['days']*300))
-                        observed.extend(history['records'])
-                    if self.onebot.timeline.session != history_session:
-                        raise ValueError('历史读取期间账号或连接变化，未发送报告')
-                partial = not history['complete']
-                if partial and (not self.snowluma or not any(start <= record['time'] < end for record in observed)):
-                    update('history', '历史记录未确认完整，本次没有发布报告。', 'failed'); return
-                records = merge_records(observed if partial else history['records'], captured, start, end)
+                        history = await deadline.wait(self.history.latest_count(group, requested_count, before_id=before_id, before_time=before_time))
+                    records = history['records']
+                    partial = history['reason'] == 'history_exhausted' and len(records) < requested_count
+                    if not partial and (not history['complete'] or len(records) != requested_count):
+                        update('history', f'无法核对指令前最近 {requested_count} 条消息，本次没有发布报告。', 'failed'); return
+                    if records:
+                        first, last = china_date(records[0]['time']), china_date(records[-1]['time'])
+                        start_key, end_key = first.strftime('%Y-%m-%d'), last.strftime('%Y-%m-%d')
+                        days = (last.date()-first.date()).days+1
                 if not records:
                     update('empty', '这段时间没有可总结的消息，未发送报告。', 'failed'); return
                 stats = summary_stats(records); profile = content_profile(records, self.config.ids('SUMMARY_BOT_USERS'))
                 profile['unrestricted'] = self.config.enabled('SUMMARY_UNRESTRICTED', True)
                 name_index = build_name_index(users=stats['users'], records=records)
                 source_records = records
-                if not profile['unrestricted']:
-                    records = select_records(records, min(1500, max(50, min(2000, int(self.config.number('SUMMARY_MAX_MESSAGES', 600))))*job['days']), self.config.ids('SUMMARY_BOT_USERS'))
+                if not profile['unrestricted'] and count_request is None:
+                    records = select_records(records, min(1500, max(50, min(2000, int(self.config.number('SUMMARY_MAX_MESSAGES', 600))))*days), self.config.ids('SUMMARY_BOT_USERS'))
                 if not active():
                     raise ValueError('人格、记忆边界或账号已变化')
                 coverage = '已读取部分历史' if partial else '已核对完整历史'
@@ -180,10 +219,11 @@ class SummaryService:
                 else:
                     if not self.model:
                         raise ValueError('总结模型未配置')
-                    transcript = render_lines(records, job['days'], profile['unrestricted'])
+                    transcript = render_lines(records, days, profile['unrestricted'] or count_request is not None)
                     persona_name = self.settings.get(key, {}).get('persona') or self.config.get('ACTIVE_PERSONA')
-                    prompt = build_prompt(self.config, job['days'], start_key if start_key == end_key else start_key+' ~ '+end_key,
-                                          stats, profile, persona_name=persona_name if self.snowluma else None, partial=partial)
+                    prompt = build_prompt(self.config, days, start_key if start_key == end_key else start_key+' ~ '+end_key,
+                                          stats, profile, persona_name=persona_name if self.snowluma else None, partial=partial,
+                                          count_mode=count_request is not None)
                     try:
                         update('references', f"已读取 {len(source_records)} 条消息，正在整理相关聊天记录及图片")
                         references = await deadline.wait(prepare_references(source_records, self.onebot, vision_model=self.vision_model,
@@ -207,7 +247,8 @@ class SummaryService:
                 if not degraded:
                     update('format', '正在核对昵称和排版')
                     await deadline.wait(resolve_summary_names(text, name_index, self.onebot, group))
-                blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index, partial=partial)
+                blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index,
+                                       partial=partial, requested_count=requested_count)
                 if dry_run:
                     label = '部分历史预览' if partial else '预览'
                     update('preview', f'{label}生成完成，未向群聊发送。', 'success',
@@ -237,11 +278,14 @@ class SummaryService:
                         raise ValueError('发送前任务已失效')
                     token = f'{account}:{id}:{serial}'; serial += 1
                     entry = {'groupId': group, 'jobId': id, 'at': self.now()*1000, 'status': 'reserved'}
+                    if requested_count is not None:
+                        entry['messageCount'] = requested_count
                     self.receipts[token] = entry; write_json(self.receipts_file, self.receipts)
                     receipt_key = None
                     send_returned = False
                     try:
-                        receipt_key = self.schedule.before_send(group)
+                        if count_request is None:
+                            receipt_key = self.schedule.before_send(group)
                         receipt = await send()
                         send_returned = True
                         message_id = receipt_id(receipt)
@@ -291,6 +335,33 @@ class SummaryService:
             if 'blocks' in locals() and not dry_run:
                 self.last_send_finished = self.now()
             self.running.discard(group)
+
+    async def read_day_records(self, group, days, deadline, active):
+        end = int(self.now())
+        end_date = china_date(end)
+        start_date = end_date.replace(hour=0, minute=0, second=0, microsecond=0)-timedelta(days=days-1)
+        start = int(start_date.timestamp())
+        start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
+        captured = self.archive.read(group, [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(days)])
+        session = self.onebot.timeline.session if self.snowluma else None
+        history = await deadline.wait(self.history.backfill(group, start, end, count=days*300))
+        observed = list(history['records'])
+        if self.snowluma:
+            for _ in range(2):
+                if history['complete']:
+                    break
+                await deadline.wait(self.pause(8))
+                if not active() or self.onebot.timeline.session != session:
+                    raise ValueError('历史读取期间账号或连接变化，未发送报告')
+                history = await deadline.wait(self.history.backfill(group, start, end, count=days*300))
+                observed.extend(history['records'])
+            if self.onebot.timeline.session != session:
+                raise ValueError('历史读取期间账号或连接变化，未发送报告')
+        partial = not history['complete']
+        if partial and (not self.snowluma or not any(start <= record['time'] < end for record in observed)):
+            return None, start_key, end_key, partial
+        records = merge_records(observed if partial else history['records'], captured, start, end)
+        return records, start_key, end_key, partial
 
 
 def split_report_text(text, limit=1800):
