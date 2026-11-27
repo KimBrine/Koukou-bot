@@ -188,6 +188,17 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
         self.assertFalse(self.sent)
 
+    async def test_count_report_discloses_snowluma_history_gaps(self):
+        async def latest_count(*args, **kwargs):
+            return {'complete': True, 'reason': '', 'records': self.records, 'missing': 3}
+        self.service.history.latest_count = latest_count
+        self.service.trigger([100], message_count=2, anchor_message_id=123)
+        await self.service.wait()
+        self.assertEqual(self.service.progress.get(100)['status'], 'success')
+        blocks = [node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages']]
+        self.assertIn('消息总数: 2', blocks[1])
+        self.assertIn('QQ 历史中有缺号', blocks[2])
+
     async def test_confirmed_count_shortfall_is_labeled(self):
         async def latest_count(*args, **kwargs):
             return {'complete': False, 'reason': 'history_exhausted', 'records': self.records}

@@ -5,6 +5,27 @@ import time
 from .messages import chat_key
 
 
+PLAIN_TEXT = re.compile(r'(?:别|不要|不用|不必)(?:再|给我|帮我)?\s*(?:发|配|加|用).{0,6}(?:表情包|贴纸|图片|图)|(?:只(?:发|用)文字|纯文字就好)')
+SERIOUS = re.compile(r'自杀|想死|过世|葬礼|抢救|确诊|家暴|报警|别笑|不好笑|笑不出来|别开玩笑|别闹|难过|痛苦|崩溃|受伤|出事')
+REACTION_SCENES = (
+    (re.compile(r'^(?:哈{2,}|笑死我?了?|笑出声)'), ('laugh', 'happy')),
+    (re.compile(r'^(?:好耶|太棒了|好开心|恭喜)'), ('happy',)),
+    (re.compile(r'^(?:晚安|拜拜|下次见|明天见)'), ('bye',)),
+)
+
+
+def reply_reaction_items(items, text, context, limit, rand):
+    """A narrow fallback for explicit lighthearted reactions in the actual reply."""
+    if SERIOUS.search(str(context or '') + '\n' + text):
+        return []
+    scenes = next((value for pattern, value in REACTION_SCENES if pattern.search(text.strip())), ())
+    pool = [item for item in items if any(scene in item.get('scenes', []) for scene in scenes)]
+    chosen = []
+    while pool and len(chosen) < limit:
+        chosen.append(pool.pop(min(len(pool)-1, int(rand()*len(pool)))))
+    return chosen
+
+
 def user_asks_for_sticker(text):
     text = re.sub(r'\[(?:贴纸|索要表情包)[^\]]*\]', '', str(text or ''))
     if re.search(r'不要|别发|不用发|不必发|不能发|没让.*发|(?:概率|规则|功能|为何|为什么|怎么).{0,12}(?:表情包|贴纸)|(?:分析|识别|看看|评价).{0,8}(?:图|表情)', text):
@@ -37,6 +58,8 @@ class StickerPolicy:
         store = store or self.libraries.for_chat(chat_key(event))
         if not str(text or '').strip():
             return {'items': [], 'reason': '没有已发送文字'}
+        if PLAIN_TEXT.search(str(context or '')):
+            return {'items': [], 'reason': '请求仅发文字'}
         if not self.allowed(event, store):
             return {'items': [], 'reason': '开关或发送范围限制'}
         if not self.cooled(event):
@@ -48,6 +71,10 @@ class StickerPolicy:
         mode = self.config.get('STICKER_PICK_MODE', 'context')
         source = '用户配置随机模式' if mode == 'random' else '模型候选按匹配程度加权抽取'
         items = [] if mode == 'random' else store.choose(list(queries), limit=limit, rand=self.rand)
+        if not items and mode == 'context' and not requested:
+            items = reply_reaction_items(store.items, str(text), context, limit, self.rand)
+            if items:
+                source = '回复语气与库内场景匹配'
         if not items and (mode == 'random' or requested):
             item = store.random(self.rand) if mode == 'random' else store.pick(context+' '+text, self.rand)
             source = source if mode == 'random' else '明确索图的语境/随机候选'

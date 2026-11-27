@@ -250,4 +250,6 @@ class CommandRegistry:
             if item.get('id') == 'summary' and event.get('group_id'):
                 trigger += '\n   @机器人 /sumup [消息数]'
             entries.append(f"{index}. {trigger}\n   {item['name']}")
+        if not official(self.config) and event.get('group_id') and int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
+            entries.append(f"{len(entries)+1}. @机器人 帮我猜下某位群员的 MBTI\n   以近三天能查到的发言做娱乐猜测")
         return "📋 当前会话的指令\n\n" + "\n\n".join(entries) + "\n\n群聊请@机器人；调用权限与寂静时段规则仍然生效。"

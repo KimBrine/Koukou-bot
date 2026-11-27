@@ -49,6 +49,32 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output[0].endswith("被截断。"))
         self.assertEqual(len(self.memory.get("g200000002")), 2)
 
+    async def test_group_addressed_mbti_uses_verified_target(self):
+        from types import SimpleNamespace
+        caller, target = 200000011, 200000099
+        queried = []
+        async def api(action, params):
+            self.assertEqual(action, 'get_group_member_info')
+            self.assertEqual(params, {'group_id':200000002, 'user_id':target})
+            return {'user_id':target, 'group_id':200000002, 'card':'甲同学'}
+        async def infer(group, user, **kwargs):
+            queried.append((group, user))
+            self.assertTrue(kwargs['current']())
+            return '我会猜 INTP。（娱乐猜测）'
+        self.bot.onebot.api = api
+        self.bot.member_mbti = SimpleNamespace(infer=infer)
+        event = self.event()
+        event['message'] = [
+            {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
+            {'type':'text', 'data':{'text':'帮我猜下'}},
+            {'type':'at', 'data':{'qq':str(target)}},
+            {'type':'text', 'data':{'text':'的 MBTI'}},
+        ]
+        self.assertEqual(event['user_id'], caller)
+        await self.bot.handle(event)
+        self.assertEqual(queried, [(200000002, str(target))])
+        self.assertIn('甲同学：我会猜 INTP', self.output[0])
+
     async def test_busy_group_context_does_not_force_three_bubbles(self):
         previous = "之前的讨论用于理解背景。"
         for index in range(28):

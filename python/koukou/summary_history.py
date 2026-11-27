@@ -144,6 +144,8 @@ class SummaryHistory:
                         # skip the hole and keep walking back for readable rows.
                         # Out-of-order/duplicate rows still fail closed.
                         if seq < expected:
+                            if not self.snowluma:
+                                return result('history_unverified')
                             holes += expected-seq
                             expected = seq
                         if record['id'] in seen_ids or cutoff and record['time'] > cutoff:
@@ -168,7 +170,7 @@ class SummaryHistory:
                 return result('connection_changed')
             return result('api_failed')
 
-    async def backfill(self, group, start, end, count=300, include_self=False):
+    async def backfill(self, group, start, end, count=300, include_self=False, *, max_pages=None):
         items, pages, reached, failed, complete = {}, 0, False, False, False
         retries, recoveries, restarts, stable, rounds = 0, 0, 0, 0, 0
         cursor_key = 'message_id' if self.snowluma else 'message_seq'
@@ -242,6 +244,8 @@ class SummaryHistory:
                     new += start <= float(message.get('time') or 0) < end
             return new
         for round in range(1, 6):
+            if max_pages is not None and pages >= max_pages:
+                break
             rounds = round
             try:
                 # SnowLuma cursors are signed message IDs. Re-read from the
@@ -263,7 +267,7 @@ class SummaryHistory:
             if self.snowluma:
                 covered = crossed_start(min(first, key=order))
             index = 0
-            while not covered and (self.unrestricted or index < 60):
+            while not covered and (self.unrestricted or index < 60) and (max_pages is None or pages < max_pages):
                 index += 1
                 try:
                     messages = await page(seq, anchor_page)

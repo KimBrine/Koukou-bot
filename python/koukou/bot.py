@@ -28,6 +28,7 @@ from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
 from .forward_records import expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
+from .member_mbti import MemberMbti, request_target as mbti_request_target
 from .vision import read_local_profile, VISION_DESCRIBE_PROMPT, QUESTION_VISION_PROMPT, VISION_DESCRIBE_ASK, sanitize_image_description, build_image_context_note
 from .question_mode import has_question_marker, is_question_mode, HINT as QUESTION_HINT
 from .transport_policy import official, unsupported_request, unavailable
@@ -42,6 +43,9 @@ class Bot:
         self.music_search = music_search
         self.summaries = summary_service
         self.event_recall = EventRecall(config, onebot, self.summaries.history if self.summaries else None)
+        self.member_mbti = MemberMbti(config, onebot, history=getattr(self.summaries, 'history', None),
+                                     archive=getattr(self.summaries, 'archive', None))
+        self.mbti_running = set()
         self.commands = CommandRegistry(config, plugins) if plugins else None
         self.actions = Actions(config, onebot, self.commands, model) if self.commands and not official(config) else None
         self.settings, self.rand = settings if settings is not None else {}, rand
@@ -359,6 +363,14 @@ class Bot:
             if direct and not has_question_marker(parsed.text) and unsupported_request(parsed.text):
                 await self.send(event, unavailable('request'), revision)
                 return
+        if not private and parsed.at_bot and not has_question_marker(parsed.text):
+            is_mbti, target = mbti_request_target(parsed.text)
+            if is_mbti:
+                if official(self.config):
+                    await self.send(event, unavailable('member-mbti'), revision)
+                elif int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
+                    await self.respond_member_mbti(event, parsed, target, quote, revision)
+                return
         feature = self.commands.detect(parsed.text) if self.commands else None
         if direct and has_question_marker(parsed.text) and not private and not parsed.at_bot:
             await self.send(event,'/Q解题模式需要在本条消息外层@我，只有引用不算。',revision);return
@@ -492,6 +504,68 @@ class Bot:
         finally:
             if proactive:
                 self.inflight.discard(key)
+
+    async def resolve_mbti_member(self, event, parsed, target, quote):
+        group = int(event['group_id'])
+        mentions = {uid for uid in parsed.mentions if re.fullmatch(r'[1-9]\d{0,14}', uid)}
+        if 'all' in parsed.mentions or len(mentions) > 1:
+            return None
+        if mentions:
+            if re.sub(r'\[@[1-9]\d{0,14}\]', '', target).strip() not in {'', '群友', '这位', '这位群友'}:
+                return None
+            uid = next(iter(mentions))
+        elif target in {'我', '本人', '我自己'}:
+            sender = event.get('sender') or {}
+            return str(event['user_id']), sender.get('card') or sender.get('nickname') or '你'
+        elif target in {'', '他', '她', '这位', '这人', '这位群友', '引用这位', '这条消息的作者'}:
+            uid = str(quote.get('user_id') or (quote.get('sender') or {}).get('user_id') or '') if quote else ''
+        elif re.fullmatch(r'(?:qq\s*)?[1-9]\d{4,14}', target, re.I):
+            uid = re.sub(r'^qq\s*', '', target, flags=re.I)
+        else:
+            members = await self.onebot.api('get_group_member_list', {'group_id': group})
+            if not isinstance(members, list):
+                return None
+            name = target.strip('“”"「」').strip()
+            matches = {str(row.get('user_id')) for row in members if isinstance(row, dict) and
+                       str(row.get('group_id', group)) == str(group) and name in (row.get('card'), row.get('nickname'))}
+            if len(matches) != 1:
+                return None
+            uid = next(iter(matches))
+        if uid == str(self.onebot.self_id) or not re.fullmatch(r'[1-9]\d{0,14}', uid):
+            return None
+        info = await self.onebot.api('get_group_member_info', {'group_id': group, 'user_id': int(uid)})
+        if (not isinstance(info, dict) or str(info.get('user_id')) != uid
+                or str(info.get('group_id', group)) != str(group)):
+            return None
+        return uid, info.get('card') or info.get('nickname') or uid
+
+    async def respond_member_mbti(self, event, parsed, target, quote, revision):
+        group = int(event['group_id'])
+        active = lambda: self.chat_active(event, revision) and group in self.config.ids('WHITELIST_GROUPS')
+        if not active():
+            return
+        if group in self.mbti_running:
+            await self.send(event, '正在看本群另一位的发言，稍后再试。', revision)
+            return
+        self.mbti_running.add(group)
+        try:
+            try:
+                member = await asyncio.wait_for(self.resolve_mbti_member(event, parsed, target, quote), 12)
+            except (TimeoutError, RuntimeError, ValueError, OSError):
+                member = None
+            if not active():
+                return
+            if not member:
+                await self.send(event, '没法确定是哪位群员。可以直接 @ 那位群员，或回复他的一条消息并说明要猜 MBTI。', revision)
+                return
+            uid, name = member
+            result = await self.member_mbti.infer(group, uid, before_id=event.get('message_id'),
+                                                  before_time=event.get('time'), current=active, model=self.model)
+            if result and active():
+                label = re.sub(r'[\s\[\]<>@]+', ' ', str(name)).strip()[:40] or '这位群员'
+                await self.send(event, f'{label}：{result}', revision)
+        finally:
+            self.mbti_running.discard(group)
 
     async def respond_count_summary(self, event, args, revision):
         allowed = (self.commands.allowed(self.commands.get('summary'), event) if self.commands
@@ -728,7 +802,9 @@ class Bot:
             if not image_current():
                 return True
             items = [v for v in choice['items'] if store.get(v['id']) is v and not store.is_blocked(v['hash'])]
-            images = [store.data_url(v) for v in items]
+            loaded_items = [(item, store.data_url(item)) for item in items]
+            items = [item for item, data_url in loaded_items if data_url]
+            images = [data_url for _, data_url in loaded_items if data_url]
             if web_image and web_current() and not store.is_blocked(web_image['hash']):
                 images = [web_image['dataUrl']]
             if web_image:

@@ -35,7 +35,8 @@ def replace_names(blocks, records):
     return replace_topic_references(blocks, build_name_index(records=records))
 
 
-def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False, requested_count=None):
+def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False,
+                  requested_count=None, history_gap=False):
     scope = f'（最近 {requested_count} 条消息）' if requested_count is not None else ''
     title = '🎯 群聊日常分析报告' + scope + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
     blocks = [title, stats_block(stats)]
@@ -44,6 +45,8 @@ def report_blocks(start, end, stats, text, records, statistics=False, name_index
             blocks.append('⚠️ 历史未覆盖完整时段。本报告的统计和内容仅依据本次可核验的消息。')
         else:
             blocks.append(f'⚠️ 请求最近 {requested_count} 条消息，可读取的历史只有 {stats["total"]} 条。本报告依据这部分记录。')
+    if history_gap:
+        blocks.append('⚠️ QQ 历史中有缺号。本报告使用最近可读取的消息，可能跳过无法获取的记录。')
     blocks.extend(replace_topic_references(parse_summary_format(text)['blocks'], name_index if name_index is not None else build_name_index(records=records)))
     return blocks
 
@@ -179,6 +182,7 @@ class SummaryService:
                 deadline = SummaryDeadline(self.config)
                 days = job['days']
                 requested_count = None
+                history_gap = False
                 if count_request is None:
                     records, start_key, end_key, partial = await self.read_day_records(group, days, deadline, active)
                     if records is None:
@@ -194,6 +198,7 @@ class SummaryService:
                             raise ValueError('历史读取期间账号或连接变化，未发送报告')
                         history = await deadline.wait(self.history.latest_count(group, requested_count, before_id=before_id, before_time=before_time))
                     records = history['records']
+                    history_gap = bool(history.get('missing'))
                     partial = history['reason'] == 'history_exhausted' and len(records) < requested_count
                     if not partial and (not history['complete'] or len(records) != requested_count):
                         update('history', f'无法核对指令前最近 {requested_count} 条消息，本次没有发布报告。', 'failed'); return
@@ -211,7 +216,7 @@ class SummaryService:
                     records = select_records(records, min(1500, max(50, min(2000, int(self.config.number('SUMMARY_MAX_MESSAGES', 600))))*days), self.config.ids('SUMMARY_BOT_USERS'))
                 if not active():
                     raise ValueError('人格、记忆边界或账号已变化')
-                coverage = '已读取部分历史' if partial else '已核对完整历史'
+                coverage = '已读取部分历史' if partial else '已核对可读取的消息（历史有缺号）' if history_gap else '已核对完整历史'
                 update('model', f'{coverage}，共{len(records)}条，正在生成正文')
                 degraded = statistics
                 if statistics:
@@ -248,7 +253,7 @@ class SummaryService:
                     update('format', '正在核对昵称和排版')
                     await deadline.wait(resolve_summary_names(text, name_index, self.onebot, group))
                 blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index,
-                                       partial=partial, requested_count=requested_count)
+                                       partial=partial, requested_count=requested_count, history_gap=history_gap)
                 if dry_run:
                     label = '部分历史预览' if partial else '预览'
                     update('preview', f'{label}生成完成，未向群聊发送。', 'success',
@@ -325,7 +330,8 @@ class SummaryService:
                         await self.pause(1)
                     if index+1 < len(groups):
                         await self.pause(1)
-            label = '部分历史统计版' if partial and degraded else '部分历史群总结' if partial else '统计版报告' if degraded else '完整群总结'
+            label = ('部分历史统计版' if partial and degraded else '部分历史群总结' if partial
+                     else '统计版报告' if degraded else '可读取消息的群总结' if history_gap else '完整群总结')
             update('done', f'{label}已发送到本群。', 'success', resultKind='statistics' if degraded else 'full', historyPartial=partial)
         except asyncio.CancelledError:
             update('interrupted', '任务中断，请核对群内是否已发送后再重试。', 'failed'); raise

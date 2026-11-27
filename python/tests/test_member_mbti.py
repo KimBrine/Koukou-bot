@@ -1,0 +1,58 @@
+import json
+from types import SimpleNamespace
+import unittest
+
+from koukou.member_mbti import MemberMbti, request_target, read_guess
+
+
+class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
+    def test_natural_language_parsing(self):
+        self.assertEqual(request_target('帮我猜下 [@110011] 的 MBTI'), (True, '[@110011]'))
+        self.assertEqual(request_target('你觉得小洁的MBTI是什么？'), (True, '小洁'))
+        self.assertEqual(request_target('帮我推测一下我的MBTI'), (True, '我'))
+        for text in ('MBTI 是什么梗', '别猜我的MBTI', '/mbti 110011', '/Q 分析 MBTI'):
+            self.assertFalse(request_target(text)[0])
+
+    async def test_recency_author_filter_dedup_and_redaction(self):
+        received = []
+        before = 1767283200
+        base = [{'id': str(i), 'time': before-i, 'userId': '7',
+                 'text': f'我愿意先比较不同的方案，再选更合适的路线{i}'} for i in range(1, 8)]
+        extras = [
+            {'id':'outside', 'time':before-259201, 'userId':'7', 'text':'过期内容'},
+            {'id':'future', 'time':before+1, 'userId':'7', 'text':'未来内容'},
+            {'id':'other', 'time':before-1, 'userId':'8', 'text':'无关成员内容'},
+            {'id':'command', 'time':before-1, 'userId':'7', 'text':'这条请求不能作为发言证据'},
+            {'id':'image', 'time':before-1, 'userId':'7', 'text':'[图片][合并聊天记录]'},
+        ]
+        async def backfill(group, start, end, **limits):
+            self.assertEqual((group, start, end), (100, before-259200, before))
+            return {'records': base + extras, 'complete':False}
+        async def chat(prompt, messages, **options):
+            received.extend(json.loads(messages[0]['content']))
+            return '{"type":"INTP","reason":"经常先比较方案，再说明自己的选择"}'
+        checker = MemberMbti(None, None, history=SimpleNamespace(backfill=backfill),
+                             archive=SimpleNamespace(read=lambda *_: base[:1]))
+        value = await checker.infer(100, '7', before_id='command', before_time=before,
+                                    current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertEqual(len(received), 7)
+        self.assertNotIn('无关成员内容', ''.join(received))
+        self.assertIn('能查到的发言', value)
+        self.assertIn('INTP', value)
+        self.assertIn('娱乐猜测', value)
+
+    async def test_insufficient_evidence_never_calls_the_model(self):
+        async def backfill(*args, **kwargs):
+            return {'records': [], 'complete':True}
+        async def chat(*args, **kwargs):
+            self.fail('Insufficient history must not reach model')
+        checker = MemberMbti(None, None, history=SimpleNamespace(backfill=backfill),
+                             archive=SimpleNamespace(read=lambda *_: []))
+        result = await checker.infer(100, '7', before_id=1, before_time=1767283200,
+                                     current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertIn('发言太少', result)
+
+    def test_never_forwards_unvalidated_type_or_private_quote(self):
+        self.assertIsNone(read_guess('{"type":"XXXX","reason":"测试数据"}'))
+        self.assertIsNone(read_guess('{"type":"INTP","reason":"他说「具体原话」"}'))
+        self.assertIsNone(read_guess('{"type":null,"reason":""}'))
