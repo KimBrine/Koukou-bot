@@ -59,6 +59,7 @@ def build_prompt(config, days, label, stats, profile, *, persona_name=None, part
              else '今天' if days == 1 else f'最近 {days} 天')
     values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': scope, **stats}
     prompt = re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
+    prompt += '\n\n群圣经中的引文须逐字来自同一条本群发言，使用该条记录的说话人；找不到能核对的引文就少列或省略。'
     if persona_name:
         prompt += f'\n\n【人格口吻】以当前人格「{persona_name}」平时的口吻归纳，保持自然简洁。可偶尔在自己的正文和点评中用一处合适的语气词或装饰，严肃内容保持分寸。三个标题、昵称和引号内的原话保持原样。'
     if count_mode:
@@ -237,7 +238,8 @@ class SummaryService:
                         if references['text']:
                             transcript += '\n\n'+references['text']
                         update('model', f"已读取 {len(source_records)} 条消息，正在生成和检查总结正文")
-                        text = await deadline.wait(generate_checked(self.model, prompt, [{'role':'user','content':transcript}], records, stats, profile, pause=self.pause))
+                        text = await deadline.wait(generate_checked(self.model, prompt, [{'role':'user','content':transcript}],
+                            records, stats, profile, pause=self.pause, allow_quote_omissions=not partial))
                     except Exception as error:
                         if partial and isinstance(error, ValueError) and str(error).startswith('总结修正后仍不完整：'):
                             degraded = True

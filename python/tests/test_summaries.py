@@ -276,6 +276,40 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('单人' in issue for issue in quality['fatalIssues']))
         self.assertTrue(any('原话' in issue for issue in quality['fatalIssues']))
 
+    async def test_complete_report_keeps_only_verified_quotes_after_failed_repair(self):
+        before_quotes, valid = self.text.split('💬 群圣经\n')
+        self.text = (before_quotes + '💬 群圣经\n'
+                     '1. "我会带上演示设备" —— 甲\n错误署名。\n\n'
+                     + valid.replace('1.', '2.', 1) + '\n\n3. "缺少说话人的引文"')
+        self.service.trigger([100])
+        await self.service.wait()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.service.progress.get(100)['status'], 'success')
+        self.assertEqual(self.service.progress.get(100)['resultKind'], 'full')
+        nodes = self.sent[0][1]['messages']
+        report = '\n'.join(node['data']['content'][0]['data']['text'] for node in nodes)
+        self.assertIn('1. "明天测试记得准备演示" —— 甲', report)
+        self.assertIn('未能核验的条目已省略', report)
+        self.assertIn('演示准备', report)
+        self.assertIn('准备员', report)
+        self.assertNotIn('错误署名', report)
+        self.assertNotIn('缺少说话人的引文', report)
+
+    async def test_quote_only_fallback_cannot_recover_missing_sections(self):
+        self.text = self.text.replace('明天测试记得准备演示" —— 甲', '虚构引文" —— 甲')
+        stats = summary_stats(self.records)
+        class Model:
+            def __init__(self, text):
+                self.text = text
+            async def chat(self, *args, **kwargs):
+                return self.text
+        checked = await generate_checked(Model(self.text), 'prompt', [], self.records, stats, pause=no_pause)
+        self.assertIn('本次选出的引文未通过核验', checked)
+        self.assertNotIn('虚构引文', checked)
+        incomplete = self.text.replace('🏆 群友称号', '没有群友称号')
+        with self.assertRaisesRegex(ValueError, '总结修正后仍不完整'):
+            await generate_checked(Model(incomplete), 'prompt', [], self.records, stats, pause=no_pause)
+
     async def test_interrupted_progress_is_explicit_on_restart(self):
         job = self.service.progress.start(100)
         restored = SummaryProgress(self.service.progress.file)

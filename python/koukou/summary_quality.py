@@ -2,8 +2,42 @@
 from collections import defaultdict
 import asyncio
 import re
-from .summary_basics import content_profile, parse_summary_format, section_heading, topic_policy
+from .summary_basics import content_profile, meaningful_text, parse_summary_format, routine_kind, section_heading, topic_policy
 from .forward_records import transient_error
+
+
+QUOTE = re.compile(r'^\d+[.、．]\s*["“「『]([\s\S]*?)["”」』]\s*[—－–-]{1,3}[^\S\n]*(\S[^\n]*)')
+QUOTE_START = re.compile(r'^\s*(?:\d+[.、．]\s*|[•●]\s*)?["“「『]', re.M)
+UNVERIFIED_QUOTE = '群圣经原话或说话人未在本群原始记录中核对上'
+
+
+def inspect_quotes(blocks, records, forward_only, minimum):
+    by_author = defaultdict(list)
+    if not forward_only:
+        for record in records:
+            if routine_kind(record) == 'pig-result' or not meaningful_text(record):
+                continue
+            uid = str(record.get('userId') or '').strip()
+            for name in {str(record.get('name') or '').strip(), uid} - {''}:
+                by_author[name].append((uid, record['text'].replace('\r\n', '\n').replace('\r', '\n')))
+    kept, rejected, in_quotes = [], 0, False
+    for block in blocks:
+        first, _, rest = block.partition('\n')
+        heading = section_heading(first)
+        if heading:
+            in_quotes = heading == 'quotes'
+            block = rest.strip()
+        if not in_quotes or not block:
+            continue
+        match = QUOTE.match(block)
+        if match and match[1].strip() and not re.search(r'\[(?:图片|语音|视频|合并聊天记录|例行)[^\]]*\]|〔/?参考〕', match[1]):
+            authors = {uid for uid, text in by_author[match[2].strip()] if uid and match[1] in text}
+            if len(authors) == 1:
+                kept.append(block)
+                continue
+        if minimum or QUOTE_START.search(block):
+            rejected += 1
+    return kept, rejected
 
 
 def limit_references(text):
@@ -43,18 +77,21 @@ def inspect_quality(text, records, stats, profile=None):
     target, minimum_body, average = ('300～500', 180, 240) if n >= 2000 else ('260～450', 150, 210) if n >= 800 else ('220～400', 110, 170)
     detail = {'target': target, 'minBody': minimum_body, 'average': average, 'check': not topics['sparse'] and not profile['forwardOnly'] and profile['evidenceChars'] >= topics['target']*300}
     minimum = {'topics': topics['min'] if n else 0, 'members': min(4, max(1, stats.get('people') or 1)), 'quotes': 0 if profile['forwardOnly'] or not n else 3 if n >= 20 else 1}
-    issues, suggestions, bodies = [], [], []
+    issues, quote_issues, suggestions, bodies = [], [], [], []
     if parsed['headings'] != ['topics', 'members', 'quotes']:
         issues.append('三个小节必须各出现一次，并按热门话题、群友称号、群圣经的顺序排列')
-    for field, name in [('topics', '热门话题'), ('members', '群友称号'), ('quotes', '群圣经')]:
+    for field, name in [('topics', '热门话题'), ('members', '群友称号')]:
         if parsed['counts'][field] < minimum[field]:
             issues.append(f"{name}只有 {parsed['counts'][field]} 项，应至少 {minimum[field]} 项")
     if parsed['counts']['topics'] > topics['max'] or not n and parsed['counts']['topics']:
         issues.append('热门话题数量超过本期有证据的讨论规模')
     if parsed['counts']['members'] > 5:
         issues.append('群友称号最多5项')
-    if profile['forwardOnly'] and parsed['counts']['quotes']:
-        issues.append('转发内层原话不能当作本群群圣经')
+    quotes, rejected = inspect_quotes(parsed['blocks'], records, profile['forwardOnly'], minimum['quotes'])
+    if len(quotes) < minimum['quotes']:
+        quote_issues.append(f"群圣经已核对 {len(quotes)} 项，应至少 {minimum['quotes']} 项")
+    if rejected:
+        quote_issues.append(UNVERIFIED_QUOTE)
     aliases = defaultdict(list)
     for person in profile['people']:
         for name in person['names']:
@@ -62,10 +99,6 @@ def inspect_quality(text, records, stats, profile=None):
     section = None
     for block in parsed['blocks']:
         section = section_heading(block.split('\n')[0]) or section
-        if section == 'quotes':
-            match = re.search(r'^\s*\d+[.、．]\s*["“「『]([\s\S]*?)["”」』]\s*[—－–-]{1,3}\s*(\S[^\n]*)', block, re.M)
-            if match and not any(match[1] in r.get('text', '') and match[2].strip() in [r.get('name'), r.get('userId')] for r in records):
-                issues.append('群圣经原话或说话人未在本群原始记录中核对上')
         if section != 'topics':
             continue
         lines = block.split('\n')
@@ -100,11 +133,29 @@ def inspect_quality(text, records, stats, profile=None):
         thin = sum(size < minimum_body for size in bodies)
         if thin > max(1, len(bodies)//4) or sum(bodies)/len(bodies) < average:
             suggestions.append(f'主要话题正文过薄；每项约{target}字，补充有原始记录支持的观点、回应和结果，不编造或凑字')
-    return {'ok': not issues and not suggestions, 'counts': parsed['counts'], 'min': minimum, 'topicPolicy': topics, 'detailPolicy': detail,
-            'topicBodies': bodies, 'fatalIssues': issues, 'issues': issues+suggestions}
+    fatal = issues + quote_issues
+    return {'ok': not fatal and not suggestions, 'counts': parsed['counts'], 'min': minimum, 'topicPolicy': topics, 'detailPolicy': detail,
+            'topicBodies': bodies, 'fatalIssues': fatal, 'issues': fatal+suggestions,
+            'bodyIssues': issues, 'quoteIssues': quote_issues, 'verifiedQuotes': quotes}
 
 
-async def generate_checked(model, prompt, messages, records, stats, profile=None, *, pause=asyncio.sleep):
+def quote_fallback(text, quality):
+    if quality['bodyIssues'] or not quality['quoteIssues']:
+        return None
+    blocks = []
+    for block in parse_summary_format(text)['blocks']:
+        if section_heading(block.partition('\n')[0]) == 'quotes':
+            break
+        blocks.append(block)
+    quotes = [re.sub(r'^\d+[.、．]', f'{index}.', block, count=1)
+              for index, block in enumerate(quality['verifiedQuotes'], 1)]
+    note = ('仅展示已核验的原话，未能核验的条目已省略。' if quotes
+            else '本次选出的引文未通过核验，已省略。')
+    return '\n\n'.join([*blocks, '💬 群圣经', *quotes, note])
+
+
+async def generate_checked(model, prompt, messages, records, stats, profile=None, *,
+                           pause=asyncio.sleep, allow_quote_omissions=True):
     profile = content_profile(records) if profile is None else profile
     async def request(messages):
         from .models import ModelClient
@@ -124,12 +175,22 @@ async def generate_checked(model, prompt, messages, records, stats, profile=None
         return text
     accepted, accepted_quality = text, quality
     try:
-        text = limit_references(await request([*messages, {'role': 'assistant', 'content': text}, {'role': 'user', 'content': '请基于同一份真实记录完整重写三个小节，修复：'+'；'.join(quality['issues'])+'。证据不足时明确说明，不编造话题、参与者、原话或结果；标题和空行按要求排列。'}]))
+        guidance = ('。群圣经每条只逐字引用一条本群发言，署名须与该条的说话人一致，无法核验就省略'
+                    if quality['quoteIssues'] else '')
+        text = limit_references(await request([*messages, {'role': 'assistant', 'content': text}, {'role': 'user', 'content': '请基于同一份真实记录完整重写三个小节，修复：'+'；'.join(quality['issues'])+guidance+'。证据不足时明确说明，不编造话题、参与者、原话或结果；标题和空行按要求排列。'}]))
     except Exception as error:
-        if re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I) and not accepted_quality['fatalIssues']:
-            return accepted
+        if re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I):
+            if not accepted_quality['fatalIssues']:
+                return accepted
+            fallback = quote_fallback(accepted, accepted_quality) if allow_quote_omissions else None
+            if fallback is not None:
+                return fallback
         raise
     quality = inspect_quality(text, records, stats, profile)
     if quality['fatalIssues']:
+        fallback = (quote_fallback(text, quality) or quote_fallback(accepted, accepted_quality)
+                    if allow_quote_omissions else None)
+        if fallback is not None:
+            return fallback
         raise ValueError('总结修正后仍不完整：'+'；'.join(quality['fatalIssues']))
     return text
