@@ -69,13 +69,14 @@ class SummaryHistory:
         page_size = min(200, max(20, count+1))
         records, seen_ids = [], {str(command_id)}
         pages = 0
+        holes = 0
 
         def same_session():
             return identity == (str(self.onebot.self_id), self.onebot.timeline.session)
 
         def result(reason):
             return {'records': list(reversed(records)), 'complete': not reason, 'reason': reason,
-                    'pages': pages, 'requestedCount': count}
+                    'pages': pages, 'requestedCount': count, 'missing': holes}
 
         async def read(cursor):
             nonlocal pages
@@ -137,9 +138,15 @@ class SummaryHistory:
                     for seq, (_, record) in page:
                         if seq > expected:
                             continue
-                        # SnowLuma can fall back to cached rows without saying
-                        # so. A sequence gap is not proof that QQ has no message.
-                        if seq != expected or record['id'] in seen_ids or cutoff and record['time'] > cutoff:
+                        # SnowLuma drops QQ null-roam records (msgId=0) and a
+                        # deleted/recalled message leaves a legitimate hole.
+                        # A lower seq therefore means "unavailable", not "stale":
+                        # skip the hole and keep walking back for readable rows.
+                        # Out-of-order/duplicate rows still fail closed.
+                        if seq < expected:
+                            holes += expected-seq
+                            expected = seq
+                        if record['id'] in seen_ids or cutoff and record['time'] > cutoff:
                             return result('history_unverified')
                         expected -= 1
                         seen_ids.add(record['id'])

@@ -75,10 +75,14 @@ class LatestCountTests(IsolatedAsyncioTestCase):
         self.assertTrue(api.calls[1]['reverseOrder'])
 
     async def test_gap_and_missing_anchor_are_distinct_from_verified_shortfall(self):
-        api = HistoryProtocol([[message(10), message(8)]])
+        # SnowLuma drops QQ null-roam rows, so a missing sequence is unavailable
+        # history rather than evidence that the cached page is stale. Walk past
+        # the hole and keep filling the requested readable count.
+        api = HistoryProtocol([[message(10), message(8)], [message(7), message(6)]])
         report = await SummaryHistory(api, snowluma=True).latest_count(100, 2, before_id=-10, before_time=100)
-        self.assertFalse(report['complete'])
-        self.assertEqual(report['reason'], 'history_unverified')
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['missing'], 1)
+        self.assertEqual([r['id'] for r in report['records']], ['-7', '-8'])
         api = HistoryProtocol([[message(9)], [message(7, timestamp=99), message(8, timestamp=99)]])
         report = await SummaryHistory(api, snowluma=True).latest_count(100, 2, before_id=-10, before_time=100)
         self.assertEqual(report['reason'], 'anchor_missing')
