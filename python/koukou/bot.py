@@ -516,7 +516,7 @@ class Bot:
             if re.sub(r'\[@[1-9]\d{0,14}\]', '', target).strip() not in {'', '群友', '这位', '这位群友'}:
                 return None
             uid = next(iter(mentions))
-        elif target in {'我', '本人', '我自己'}:
+        elif target in {'我', '本人', '自己', '我自己'}:
             sender = event.get('sender') or {}
             return str(event['user_id']), sender.get('card') or sender.get('nickname') or '你'
         elif target in {'', '他', '她', '这位', '这人', '这位群友', '引用这位', '这条消息的作者'}:

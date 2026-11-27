@@ -65,7 +65,7 @@ def request_target(text):
     )
     if not ask and re.search(r'(?<![a-z])mbti(?![a-z])', value, re.I):
         ask = re.fullmatch(
-            REQUEST_PREFIX + r'(?:推测|猜测|猜猜|猜|推断|判断|分析|测测|测|看看)\s*(?:一下|一猜|下)?\s*'
+            REQUEST_PREFIX + r'(?:推测|推算|猜测|猜猜|猜|推断|判断|分析|测算|估算|测测|测|看看)\s*(?:一下|一猜|下)?\s*'
             r'(?P<target>.*?)\s*(?:是\s*(?:什么|啥|哪种)\s*)?mbti\s*(?:(?:是|会是|是什么|是什么类型|是啥|类型)(?:哪种|哪一型|什么)?)?',
             value, re.I,
         ) or re.fullmatch(

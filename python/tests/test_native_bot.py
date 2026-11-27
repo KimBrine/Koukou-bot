@@ -67,7 +67,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.bot.onebot.api = api
         self.bot.member_mbti = SimpleNamespace(infer=infer)
         for message_id, (verb, subject) in enumerate([
-            ('帮我猜下', '的 MBTI'), ('总结一下', '的人格'), ('总结一下', '的MBTI')
+            ('帮我猜下', '的 MBTI'), ('总结一下', '的人格'), ('总结一下', '的MBTI'), ('推算', '的MBTI')
         ], 1):
             event = self.event(id=message_id)
             event['message'] = [
@@ -78,16 +78,16 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(event['user_id'], caller)
             await self.bot.handle(event)
-        event = self.event(id=4)
+        event = self.event(id=5)
         event['message'] = [
             {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
             {'type':'text', 'data':{'text':'甲同学的MBTI'}},
         ]
         await self.bot.handle(event)
-        self.assertEqual(queried, [(200000002, str(target))] * 4)
-        self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 4)
+        self.assertEqual(queried, [(200000002, str(target))] * 5)
+        self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 5)
 
-        event = self.event(id=5)
+        event = self.event(id=6)
         event['message'] = [
             {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
             {'type':'text', 'data':{'text':'生成我的MBTI报告'}},
