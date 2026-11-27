@@ -87,6 +87,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queried, [(200000002, str(target))] * 4)
         self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 4)
 
+        event = self.event(id=5)
+        event['message'] = [
+            {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
+            {'type':'text', 'data':{'text':'生成我的MBTI报告'}},
+        ]
+        await self.bot.handle(event)
+        self.assertEqual(queried[-1], (200000002, str(caller)))
+        self.assertEqual(self.output[-1], '你：我会猜 INTP。（娱乐猜测）')
+
     async def test_group_mbti_without_member_asks_instead_of_guessing(self):
         event = self.event()
         event['message'] = [

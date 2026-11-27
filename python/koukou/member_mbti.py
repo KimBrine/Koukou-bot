@@ -51,7 +51,14 @@ def request_target(text):
     ) or re.match(REQUEST_PREFIX + r'别', text):
         return False, ''
     value = text.strip(' 。！!？?～~，,')
-    value = re.sub(r'(?:吗|呢|(?<!什)么)$', '', value).strip()
+    value = re.sub(r'(?:吗|呢|吧|(?<!什)么)$', '', value).strip()
+    report = re.fullmatch(
+        REQUEST_PREFIX + r'(?:生成|做|写|出)\s*(?:一下|一份|一篇|一个|份|个)?\s*'
+        r'(?:(?P<target>.+?)\s*的\s*)?mbti\s*(?:分析\s*)?报告',
+        value, re.I,
+    )
+    if report:
+        return True, (report['target'] or '').strip()
     ask = re.fullmatch(
         REQUEST_PREFIX + rf'(?:总结|概括|归纳|分析|推测)\s*(?:一下|下)?\s*(?P<target>.*?)\s*{SUMMARY_LABEL}',
         value, re.I,
