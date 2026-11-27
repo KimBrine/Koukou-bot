@@ -54,6 +54,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         caller, target = 200000011, 200000099
         queried = []
         async def api(action, params):
+            if action == 'get_group_member_list':
+                self.assertEqual(params, {'group_id':200000002})
+                return [{'user_id':target, 'group_id':200000002, 'card':'甲同学'}]
             self.assertEqual(action, 'get_group_member_info')
             self.assertEqual(params, {'group_id':200000002, 'user_id':target})
             return {'user_id':target, 'group_id':200000002, 'card':'甲同学'}
@@ -75,8 +78,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(event['user_id'], caller)
             await self.bot.handle(event)
-        self.assertEqual(queried, [(200000002, str(target))] * 3)
-        self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 3)
+        event = self.event(id=4)
+        event['message'] = [
+            {'type':'at', 'data':{'qq':self.bot.onebot.self_id}},
+            {'type':'text', 'data':{'text':'甲同学的MBTI'}},
+        ]
+        await self.bot.handle(event)
+        self.assertEqual(queried, [(200000002, str(target))] * 4)
+        self.assertEqual(self.output, ['甲同学：我会猜 INTP。（娱乐猜测）'] * 4)
 
     async def test_group_mbti_without_member_asks_instead_of_guessing(self):
         event = self.event()

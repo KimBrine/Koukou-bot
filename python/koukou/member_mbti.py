@@ -63,6 +63,13 @@ def request_target(text):
             r'(?:你觉得\s*)?(?P<target>.+?)\s*(?:的\s*)?mbti\s*(?:是什么(?:类型)?|是哪一型|是哪种|会是什么)',
             value, re.I,
         )
+        if not ask:
+            shorthand = re.fullmatch(
+                r'(?P<target>.+?)\s*(?:的\s*mbti(?:\s*类型)?|(?:是\s*)?(?:什么|啥|哪种)\s*mbti)',
+                value, re.I,
+            )
+            if shorthand:
+                return True, shorthand['target'].strip()
     if not ask:
         return False, ''
     return True, re.sub(r'\s*的$', '', ask['target'].strip())

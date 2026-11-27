@@ -18,9 +18,14 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request_target('能不能总结一下别离的性格特点？'), (True, '别离'))
         self.assertEqual(request_target('帮我概括下本人的 MBTI 类型'), (True, '本人'))
         self.assertEqual(request_target('帮我分析一下我自己的人格'), (True, '我自己'))
+        self.assertEqual(request_target('小组长的MBTI'), (True, '小组长'))
+        self.assertEqual(request_target('我的 MBTI？'), (True, '我'))
+        self.assertEqual(request_target('[@110011] 的 MBTI 类型'), (True, '[@110011]'))
+        self.assertEqual(request_target('那个卖书的的MBTI'), (True, '那个卖书的'))
+        self.assertEqual(request_target('小组长是啥 MBTI？'), (True, '小组长'))
         for text in ('MBTI 是什么梗', '别猜我的MBTI', '/mbti 110011', '/Q 分析 MBTI',
                      '别总结我的人格', '总结一下群里聊了什么', '总结一下 MBTI 理论的由来',
-                     '总结一下人格设定'):
+                     '总结一下人格设定', 'MBTI', '我的 MBTI 是 INTP'):
             self.assertFalse(request_target(text)[0])
 
     async def test_recency_author_filter_dedup_and_redaction(self):
