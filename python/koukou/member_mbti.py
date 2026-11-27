@@ -291,10 +291,9 @@ class MemberMbti:
             client = snapshot() if snapshot else model
             if not client:
                 return '当前没有可用的模型，暂时猜不了。'
-            timeout = getattr(client, 'timeout', 90)
             raw = await client.chat(PROMPT, [{'role': 'user', 'content': json.dumps(samples, ensure_ascii=False, separators=(',', ':'))}],
                                     temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
-                                    request_budget=timeout, timing=timing)
+                                    timing=timing)
         except ModelQueueTimeout:
             self.log.warning('MBTI [%s] 模型排队超过 %d 秒', before_id, MODEL_QUEUE_TIMEOUT)
             return 'MBTI 请求排队超时，稍等再试吧。'

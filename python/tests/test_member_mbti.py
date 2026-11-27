@@ -180,7 +180,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         for error, expected in [(ModelQueueTimeout('private error'), '排队超时'),
                                 (TimeoutError('private error'), '模型生成超时')]:
             async def chat(prompt, messages, **options):
-                self.assertEqual(options['request_budget'], 120)
+                self.assertNotIn('request_budget', options)
                 self.assertEqual(options['queue_timeout'], 15)
                 options['timing']('排队', .5, 0)
                 raise error

@@ -8,6 +8,27 @@ from koukou.onebot import OneBot
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mbti_request_timeout_allows_configured_retry(self):
+        from types import SimpleNamespace
+        from koukou.member_mbti import MemberMbti
+        calls = []
+        async def reply(request):
+            calls.append(await request.json())
+            if len(calls) == 1:
+                await asyncio.sleep(.15)
+            return web.json_response({'choices': [{'finish_reason': 'stop', 'message': {'content': '暂时没有完整结果'}}]})
+        app = web.Application(); app.router.add_post('/v1/chat/completions', reply)
+        async with TestServer(app) as server, ClientSession() as http:
+            model = ModelClient(http, api_key='fixture', base_url=str(server.make_url('/v1')), timeout=.07, retries=1)
+            before = 1767283200
+            rows = [{'id':str(i), 'userId':'7', 'time':before-i,
+                     'text':f'讨论方案时我会先对比实际情况再来确定安排{i}'} for i in range(1, 7)]
+            service = MemberMbti(None, None, archive=SimpleNamespace(read=lambda *_: rows), history=SimpleNamespace())
+            await service.infer(100, '7', before_id='command', before_time=before,
+                                current=lambda:True, model=model)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all(body['reasoning_effort'] == 'max' for body in calls))
+
     async def test_summary_stream_has_idle_timeout_without_total_deadline(self):
         requests = []
         async def reply(request):
