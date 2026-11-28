@@ -47,6 +47,17 @@ class ModelConfigurationTests(unittest.TestCase):
         self.assertTrue(pool.role('summary').chat.keywords['stream'])
         self.assertTrue(pool.role('summary-vision').describe.keywords['stream'])
 
+    def test_mbti_can_use_summary_style_qwen_endpoint(self):
+        self.config.values.update(DEEPSEEK_API_KEY='fixture', DASHSCOPE_API_KEY='second-fixture',
+                                  DASHSCOPE_BASE_URL='https://dashscope.example/v1',
+                                  MBTI_PROVIDER='dashscope', MBTI_MODEL='qwen3.8-flash')
+        pool = ModelPool(self.config, object(), Client)
+        mbti = pool.get('member-mbti')
+        self.assertEqual(mbti.model, 'qwen3.8-flash')
+        self.assertEqual(mbti.base_url, 'https://dashscope.example/v1')
+        self.assertFalse(mbti.thinking)
+        self.assertEqual(pool.get('member-mbti-intent').model, 'qwen3.8-flash')
+
     def test_hot_reload_pins_old_client_and_never_reuses_wrong_queue(self):
         self.config.values.update(DEEPSEEK_API_KEY='fixture', DEEPSEEK_MODEL='first')
         pool = ModelPool(self.config, object(), Client)

@@ -85,6 +85,15 @@ class ModelPool:
             tokens = None if c.enabled('SUMMARY_UNRESTRICTED', True) else int(bounded(c, 'SUMMARY_MAX_TOKENS', 8000, 500, 16000))
             timeout = bounded(c, 'SUMMARY_REQUEST_TIMEOUT_SECONDS', 900, 60, 3600)
             concurrency = 1 if role == 'memory' else int(bounded(c, 'SUMMARY_CONCURRENCY', 2, 1, 3))
+        elif role in {'member-mbti', 'member-mbti-intent'}:
+            provider = c.get('MBTI_PROVIDER', '').strip().lower()
+            selected = c.get('MBTI_MODEL', '').strip()
+            if provider == 'dashscope':
+                key, base = c.get('DASHSCOPE_API_KEY'), c.get('DASHSCOPE_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+                model = selected or c.get('SUMMARY_MODEL', '').strip() or 'qwen3.8-flash'
+                thinking = c.enabled('DASHSCOPE_ENABLE_THINKING', False)
+            elif selected:
+                model = selected
         elif role == 'sticker-filter':
             model, tokens, concurrency, timeout = 'deepseek-flash', None, 1, max(180, timeout)
         elif role == 'sticker-search':
