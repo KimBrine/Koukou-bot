@@ -31,11 +31,12 @@ class ModelClient:
         self.timeout, self.max_tokens, self.retries, self.thinking = timeout, max_tokens, retries, thinking
         self.semaphore = asyncio.Semaphore(max(1, concurrency))
 
-    def payload(self, system, messages, *, unlimited=False, tools=None, temperature=0.7, stream=False):
+    def payload(self, system, messages, *, unlimited=False, tools=None, temperature=0.7, stream=False,
+                reasoning_effort=None):
         body = {"model": self.model, "messages": [{"role": "system", "content": system}, *messages],
                 "stream": stream, "temperature": temperature}
         if self.model.lower().startswith("deepseek"):
-            body["reasoning_effort"] = "max"
+            body["reasoning_effort"] = reasoning_effort or "max"
         elif self.model.lower().startswith("qwen") and self.thinking is not None:
             body["enable_thinking"] = bool(self.thinking)
         if self.max_tokens and not unlimited:

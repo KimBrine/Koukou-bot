@@ -104,6 +104,7 @@ class MessageTests(unittest.TestCase):
         model = ModelClient(None, api_key="test-only", base_url="https://example.invalid/v1", max_tokens=200)
         body = model.payload("测试", [{"role": "user", "content": "问题"}])
         self.assertEqual(body["reasoning_effort"], "max")
+        self.assertEqual(model.payload("测试", [], reasoning_effort="high")["reasoning_effort"], "high")
         self.assertNotIn("max_tokens", model.payload("", [], unlimited=True))
         self.assertEqual(clean_reply('<｜DSML｜invoke name="search">'), "")
         self.assertEqual(clean_reply("完整句子，不截断。"), "完整句子，不截断。")

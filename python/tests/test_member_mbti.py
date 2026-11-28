@@ -187,6 +187,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
             async def chat(prompt, messages, **options):
                 self.assertNotIn('request_budget', options)
                 self.assertEqual(options['queue_timeout'], 15)
+                self.assertEqual(options['reasoning_effort'], 'high')
                 options['timing']('排队', .5, 0)
                 raise error
             proxy = SimpleNamespace(snapshot=Mock(return_value=SimpleNamespace(timeout=120, chat=chat)))
