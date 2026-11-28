@@ -20,7 +20,7 @@ THREE_DAYS = 72 * 3600
 HISTORY_TIMEOUT = 12
 MODEL_QUEUE_TIMEOUT = 15
 DIMENSION_NAMES = {'I': '内向', 'E': '外向', 'S': '感觉', 'N': '直觉',
-                   'T': '思考', 'F': '情感', 'J': '判断', 'P': '知觉'}
+                   'T': '思考', 'F': '情感', 'J': '判断', 'P': '知觉', '?': 'J/P 证据不足'}
 AXES = ('EI', 'SN', 'TF', 'JP')
 NOT_ENOUGH = '最近三天能核对的有效发言太少，猜不准。'
 HISTORY_UNAVAILABLE = '暂时没能读到足够的群历史来判断，等会儿再试吧。'
@@ -30,7 +30,7 @@ PROMPT = """根据同一个群成员最近72小时可读到的发言，做一次
 EI：比较借助外部互动展开想法，与先独立消化再交流的重复表现。群内发言量、话多或社恐玩笑不能单独作为依据。
 SN：比较关注具体事实、经验与可执行细节，与关注抽象模式、关联和可能性的表现。玩梗、想象、修辞人人都会用，不能据此默认直觉；具体问题中提细节也不能据此默认感觉。单次题目核对、文件覆盖或参数比较只是任务情境，不能单独作为 S 的依据；至少要有跨话题重复出现的具体细节偏好，才可视为较强线索。
 TF：比较决策时更重视一致标准和逻辑后果，与更重视个人价值、关系和对人的影响的表现。讨论技术、纠错不直接等于思考，礼貌和安慰不直接等于情感。
-JP：比较在外部事务中主动定计划、收束与推进，与保留选项、根据新信息调整和探索的表现。群聊随意、段子跳跃不等于知觉，没有提计划也不等于知觉。
+JP：比较在外部事务中主动定计划、收束与推进，与保留选项、根据新信息调整和探索的表现。先专门找 J 端具体证据（计划、日程、截止时间、定案、整理、排期、推进收尾、维护秩序）；只有找到明确的 P 端证据（刻意保留选项、因新信息主动改变安排、明确拒绝提前定案）才给 P；两端都弱时选有实际线索的一边，不要因为群聊语气随意、话题跳跃或没提计划就默认 P。
 四组两端同等考虑，先找支持线索，也找相反线索和情境解释。给出完整四字母的娱乐猜测。线索较弱时综合当前发言选相对更贴近的一端，不套用默认字母，也不要为让结果多样而轮换类型。群聊里的活跃、礼貌、爱接梗、情绪表达或具体细节都可能只是场合行为，不能单独推出 E、S 或 F；不要默认某个常见群聊类型模板。每个轴先分别寻找相反极的解释，再决定。点评保持试探语气，单一话题、模板和角色扮演不能当成定论。不分析健康状况。
 support 和 counter 应尽量来自不同话题、不同时间的独立发言；同一件事的连续对话只算一条线索。只有一条支持时仍可给字母，但程序会把该维度标成弱推测；没有支持时用空数组，不编造依据。
 如果用户消息里附带“群友基线”，它只用于对比目标与本群平均交流风格的差异，不是目标成员的证据，不能把群友的行为、类型或原话套到目标身上。support/counter 的编号只能引用目标发言的 JSON 记录，引文也只能来自目标记录。
@@ -42,7 +42,16 @@ quotes 是数组，最多四项。每项恰好包含 letter、index、comment。
 TYPE_PROMPT = """你是群聊人格观察者。根据目标成员最近的发言，并参考附带的群友基线，做一次娱乐向 MBTI 猜测。
 群友基线只用于比较本群的交流风格，不是目标本人的证据，不能把群友的行为套到目标身上。
 先独立判断 EI、SN、TF、JP 四组相反倾向，不要因为群聊活跃、爱接话、礼貌、情绪表达或具体细节就默认 E/S/F，也不要把某个常见群聊类型当作默认答案。注意目标和群友相比有什么不同。
+JP 轴先找计划、日程、截止时间、定案、整理、排期、秩序维护等 J 端证据；只有找到明确“刻意保留选项、因新信息主动改变安排、拒绝提前定案”的 P 端证据才给 P；两端都没有任何具体证据时选 J 而不是 P；有证据时选证据更多的一边。
 只返回一行：四字母，一句不超过85字的整体观察。不要 JSON、不要引用原话、名字或隐私。"""
+
+JP_PROMPT = """只判断 JP 一个轴。目标成员发言与群友基线如下，群友基线只用于对比本群交流风格，不是目标证据。
+先在目标发言里找 J 端证据：计划、日程、截止时间、定案、整理、排期、推进收尾、维护秩序、明确收敛选项。
+再找 P 端证据：明确说“再看/看情况”或推迟决定、临时改变原定安排、同时保留多个方案且不想定死、明确拒绝提前定案、计划多次变动。
+只有目标发言里的证据才计数，群友基线不计。群聊语气随意、话题跳跃、没提计划都不能当作 P 证据。同话题的连续发言只算一条，各端最多数 4 条。
+计数示例（只作格式参考，不是给目标套用）：J 端证据如「我定了周四下午两点碰面」「先把名单整理好再发」；P 端证据如「到时候再看吧」「本来约了明天，临时改到下周」。达不到这种具体程度的只算 0 条。
+只返回 JSON 对象，恰好包含 j 和 p 两个键，分别是 J 端与 P 端的明确证据条数（0～4 的整数），不要返回其他内容。"""
+
 
 REQUEST_PREFIX = r'(?:(?:请|麻烦|你|能不能|能|可以|帮我|帮忙|给我|来|替我)\s*)*'
 TRAIT_LABEL = r'(?:人格|性格)(?:类型|特点)?'
@@ -280,6 +289,32 @@ def read_guess(raw, evidence=(), *, with_evidence=False):
     return kind, reason, quotes
 
 
+def read_jp(raw):
+    text = clean_reply(raw)
+    fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
+    if fenced:
+        text = fenced[1]
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.keys() != {'j', 'p'}:
+        return None
+    j, p = value['j'], value['p']
+    if type(j) is not int or type(p) is not int or not 0 <= j <= 4 or not 0 <= p <= 4:
+        return None
+    return j, p
+
+
+def jp_decision(j, p, fallback='J'):
+    """Pick the JP letter from two-sided counts; ties keep the fallback."""
+    if j > p:
+        return 'J'
+    if p > j:
+        return 'P'
+    return fallback
+
+
 def read_type(raw):
     text = clean_reply(raw)
     fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
@@ -370,7 +405,7 @@ class MemberMbti:
             client = snapshot() if snapshot else model
             if not client:
                 return '当前没有可用的模型，暂时猜不了。'
-            kind_hint, reason_hint = '', ''
+            kind_hint, reason_hint, jp_found = '', '', None
             if context:
                 target_lines = '\n'.join(f'- {item.text}' for item in evidence[-40:])
                 try:
@@ -383,6 +418,21 @@ class MemberMbti:
                     if parsed_type:
                         kind_hint, reason_hint = parsed_type
                         self.log.info('MBTI [%s] 群友基线初判 %s', before_id, kind_hint)
+                        try:
+                            jp_raw = await client.chat(
+                                JP_PROMPT,
+                                [{'role': 'user', 'content': f'【目标近期发言】\n{target_lines}\n\n【群友基线，仅用于对比本群交流风格】\n{context}'}],
+                                temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
+                                reasoning_effort='high', timing=timing)
+                            counted = read_jp(jp_raw)
+                            if counted:
+                                jp_found = counted
+                                decision = jp_decision(*counted, fallback=kind_hint[3])
+                                if decision != kind_hint[3]:
+                                    self.log.info('MBTI [%s] JP 证据 %s，改为 %s%s', before_id, counted, kind_hint[:3], decision)
+                                    kind_hint = kind_hint[:3] + decision
+                        except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
+                            pass
                 except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
                     kind_hint, reason_hint = '', ''
             prompt = PROMPT
@@ -418,6 +468,8 @@ class MemberMbti:
         guessed = read_guess(raw, evidence, with_evidence=True)
         if not guessed:
             if kind_hint:
+                if jp_found == (0, 0) and len(kind_hint) == 4:
+                    kind_hint = kind_hint[:3] + '?'
                 return f'从群友基线对比看，我会猜 {kind_hint}。{reason_hint}。（娱乐猜测，本轮未生成可引用依据）'
             return '这几天的发言还看不出一致的倾向，先不硬猜。'
         kind, reason, quotes, counts = guessed
@@ -426,6 +478,11 @@ class MemberMbti:
             kind, reason, quotes, counts = kind_hint, reason_hint, {}, {}
         elif kind_hint:
             reason = reason_hint or reason
+        if jp_found == (0, 0) and len(kind) == 4:
+            self.log.info('MBTI [%s] JP 两端均无具体证据，第四位用 ? 表示', before_id)
+            kind = kind[:3] + '?'
+            quotes = {letter: item for letter, item in quotes.items() if letter in kind}
+            counts = {letter: value for letter, value in counts.items() if letter in kind}
         self.log.info('MBTI [%s] 维度结果 %s', before_id, kind)
         reply = f'从近三天能查到的发言看，我会猜 {kind}。{reason}。（娱乐猜测，引用依据见下）'
         entries = []
