@@ -27,7 +27,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             await service.infer(100, '7', before_id='command', before_time=before,
                                 current=lambda:True, model=model)
             self.assertEqual(len(calls), 2)
-            self.assertTrue(all(body['reasoning_effort'] == 'max' for body in calls))
+            self.assertTrue(all(body['reasoning_effort'] == 'high' for body in calls))
 
     async def test_summary_stream_has_idle_timeout_without_total_deadline(self):
         requests = []
