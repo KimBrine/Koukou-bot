@@ -105,6 +105,8 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_type('{"type":"ENFP","reason":"更关注群友互动中的可能性"}'),
                          ('ENFP', '更关注群友互动中的可能性'))
         self.assertEqual(read_type('ISTJ，先核对事实再安排下一步')[0], 'ISTJ')
+        self.assertEqual(read_type('I N F P。相比群友更关注内心感受')[0], 'INFP')
+        self.assertEqual(read_type('I N T P')[0], 'INTP')
 
     async def test_semantic_intent_only_accepts_targets_copied_from_request(self):
         request = '帮我看看 [@110011] 的性格更靠近十六型里的哪一类'

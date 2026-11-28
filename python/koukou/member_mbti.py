@@ -294,12 +294,15 @@ def read_type(raw):
         if (isinstance(kind, str) and len(kind) == 4 and reason
                 and all(letter in axis for letter, axis in zip(kind.upper(), AXES))):
             return kind.upper(), reason
-    match = re.match(r'\s*([EI][SN][TF][JP])(?![A-Z])\s*[，,：:、\-]?\s*(.+)', text, re.I | re.S)
+    match = re.match(r'[\s*`“”"\']*([EI])\s*([SN])\s*([TF])\s*([JP])(?![A-Z])\s*(.*)',
+                     text, re.I | re.S)
     if not match:
         return None
-    kind, reason = match[1].upper(), observation(match[2].splitlines()[0], 85)
+    kind = ''.join(match.groups()[:4]).upper()
+    tail = re.sub(r'^[，,。.：:、\-—\s*`]+', '', match[5]).strip()
+    reason = observation(tail.splitlines()[0], 85) if tail else ''
     if not reason:
-        return None
+        reason = '根据群友基线对比，目标更接近这个类型'
     return kind, reason
 
 
