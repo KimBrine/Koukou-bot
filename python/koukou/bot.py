@@ -677,7 +677,7 @@ class Bot:
         if question:prompt += QUESTION_HINT
         if not question and self.sticker_policy.allowed(event, store):
             inventory = [{k: v.get(k) for k in ('id', 'name', 'keywords', 'description', 'scenes')} for v in store.items]
-            prompt += '\n【可用贴纸】'+json.dumps(inventory, ensure_ascii=False)+'\n先写完整文字，可在末尾用[贴纸:名称或相近标签]选含义相近的图。按整段对话和回复态度选，不能只抓关键词，不选相反或冒犯含义；安慰、冲突、生死话题谨慎。不自行抽概率，程序整段只抽一次。图片尚未发送，不能声称已经送达。没有合适的可不选。'
+            prompt += '\n【可用贴纸】'+json.dumps(inventory, ensure_ascii=False)+'\n先写完整文字，可在末尾用[贴纸:名称或相近标签]选含义相近的图。按整段对话和回复态度选，不能只抓关键词，不选相反或冒犯含义；安慰、冲突、生死话题谨慎。QQ 表情/图片标记（如 [表情:可怜]、[图片]）只是消息元数据，不是文字语义，更不是索要表情包；不要拿其中的字词当选图依据。不自行抽概率，程序整段只抽一次。图片尚未发送，不能声称已经送达。没有合适的可不选。'
         event_answer = False
         if (group_chat and direct and not proactive and not official(self.config)
                 and wants_event_recall(parsed.text, question_mode=question, has_quote=bool(quote))):

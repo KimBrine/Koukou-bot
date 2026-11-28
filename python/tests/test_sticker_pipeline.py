@@ -66,7 +66,8 @@ class StoreTests(unittest.TestCase):
     def test_explicit_request_excludes_discussion_and_negation(self):
         for text in ['给我发张开心的表情包', '来张贴纸', '请联网搜一张表情包']:
             self.assertTrue(user_asks_for_sticker(text), text)
-        for text in ['不要发表情包', '分析这张图片', '为什么要发表情包', '[索要表情包]']:
+        for text in ['不要发表情包', '分析这张图片', '为什么要发表情包', '[索要表情包]',
+                     '我也要抱抱 [表情:可怜]', '这张图好可爱 [图片]']:
             self.assertFalse(user_asks_for_sticker(text), text)
 
 

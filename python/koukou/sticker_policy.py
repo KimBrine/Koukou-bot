@@ -27,7 +27,9 @@ def reply_reaction_items(items, text, context, limit, rand):
 
 
 def user_asks_for_sticker(text):
+    # QQ face/image markers are message metadata, not a request for a sticker.
     text = re.sub(r'\[(?:贴纸|索要表情包)[^\]]*\]', '', str(text or ''))
+    text = re.sub(r'\[(?:表情(?::[^\]\n]*)?|图片|视频|语音|合并聊天记录)\]', '', text)
     if re.search(r'不要|别发|不用发|不必发|不能发|没让.*发|(?:概率|规则|功能|为何|为什么|怎么).{0,12}(?:表情包|贴纸)|(?:分析|识别|看看|评价).{0,8}(?:图|表情)', text):
         return False
     return bool(re.search(r'(?:给我|帮我|请|麻烦|来|发|整|要|换).{0,10}(?:表情包|贴纸|表情|图片|图)', text))
