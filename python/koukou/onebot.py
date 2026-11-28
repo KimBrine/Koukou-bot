@@ -156,6 +156,8 @@ class OneBot:
         if owner is self.ws:
             self.timeline.end()
             self.ws, self.online, self.probe_verified = None, False, False
+            self.account_verified, self.account_mismatch = False, False
+            self.account_error = ""
             self.image_style = None
         for echo, (ws, future) in list(self.pending.items()):
             if ws is owner and not future.done():

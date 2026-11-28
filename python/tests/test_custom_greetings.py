@@ -208,6 +208,18 @@ class AccountTests(unittest.IsolatedAsyncioTestCase):
             await bot.api('send_group_msg', {'group_id': 1, 'message': []})
         self.assertEqual(raised.exception.code, 'ACCOUNT_UNVERIFIED')
 
+    async def test_disconnect_clears_verified_state(self):
+        class Socket:
+            closed = False
+            async def send_json(self, value): pass
+        bot = OneBot('ws://example.invalid', expected_id='100')
+        bot.ws = Socket(); bot.self_id = '100'; bot.online = True
+        bot.probe_verified = bot.account_verified = True
+        bot.disconnected(bot.ws)
+        self.assertFalse(bot.account_verified)
+        self.assertFalse(bot.account_ready())
+        self.assertFalse(bot.status()['identityVerified'])
+
     async def test_login_info_marks_match_and_mismatch(self):
         class Socket:
             closed = False
