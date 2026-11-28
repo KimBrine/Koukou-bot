@@ -31,7 +31,7 @@ EI：比较借助外部互动展开想法，与先独立消化再交流的重复
 SN：比较关注具体事实、经验与可执行细节，与关注抽象模式、关联和可能性的表现。玩梗、想象、修辞人人都会用，不能据此默认直觉；具体问题中提细节也不能据此默认感觉。单次题目核对、文件覆盖或参数比较只是任务情境，不能单独作为 S 的依据；至少要有跨话题重复出现的具体细节偏好，才可视为较强线索。
 TF：比较决策时更重视一致标准和逻辑后果，与更重视个人价值、关系和对人的影响的表现。讨论技术、纠错不直接等于思考，礼貌和安慰不直接等于情感。
 JP：比较在外部事务中主动定计划、收束与推进，与保留选项、根据新信息调整和探索的表现。群聊随意、段子跳跃不等于知觉，没有提计划也不等于知觉。
-四组两端同等考虑，先找支持线索，也找相反线索和情境解释。给出完整四字母的娱乐猜测。线索较弱时综合当前发言选相对更贴近的一端，不套用默认字母，也不要为让结果多样而轮换类型。点评保持试探语气，单一话题、模板和角色扮演不能当成定论。不分析健康状况。
+四组两端同等考虑，先找支持线索，也找相反线索和情境解释。给出完整四字母的娱乐猜测。线索较弱时综合当前发言选相对更贴近的一端，不套用默认字母，也不要为让结果多样而轮换类型。群聊里的活跃、礼貌、爱接梗、情绪表达或具体细节都可能只是场合行为，不能单独推出 E、S 或 F；不要默认某个常见群聊类型模板。每个轴先分别寻找相反极的解释，再决定。点评保持试探语气，单一话题、模板和角色扮演不能当成定论。不分析健康状况。
 support 和 counter 应尽量来自不同话题、不同时间的独立发言；同一件事的连续对话只算一条线索。只有一条支持时仍可给字母，但程序会把该维度标成弱推测；没有支持时用空数组，不编造依据。
 只返回 JSON 对象，顶层恰好包含 dimensions、reason、quotes。
 dimensions 恰好包含 EI、SN、TF、JP 四个键。每项恰好包含 choice、support、counter。choice 必须是该组两个字母之一；support 是支持所选倾向的原记录 index 数组，counter 是相反线索的 index 数组。两数组各最多四个编号且不重叠。根据实际线索填写编号，找不到直接依据时允许空数组，不编造依据。不要返回完整类型，程序将组合四个判断。
@@ -323,21 +323,19 @@ class MemberMbti:
             return '这几天的发言还看不出一致的倾向，先不硬猜。'
         kind, reason, quotes, counts = guessed
         self.log.info('MBTI [%s] 维度结果 %s', before_id, kind)
-        reply = f'从近三天能查到的发言看，我会猜 {kind}。{reason}。（娱乐猜测，证据强弱见下）'
+        reply = f'从近三天能查到的发言看，我会猜 {kind}。{reason}。（娱乐猜测，引用依据见下）'
         entries = []
         for index, letter in enumerate(kind, 1):
             stat = counts.get(letter, {'support': 0, 'counter': 0})
             support, counter = stat['support'], stat['counter']
-            strength = ('证据较强' if support >= 2 and support > counter
-                        else '证据不足' if support == 0 else '证据偏弱')
-            heading = f'{index}. {letter}（{DIMENSION_NAMES[letter]}）· {strength}（支持 {support} / 相反 {counter}）'
+            heading = f'{index}. {letter}（{DIMENSION_NAMES[letter]}）· 引用依据 {support} 条支持 / {counter} 条相反'
             if letter in quotes:
                 entry, comment = quotes[letter]
                 sent_at = datetime.fromtimestamp(entry.sent_at, CHINA)
                 sent = f'{sent_at.month:02d}月{sent_at.day:02d}日 {sent_at.hour:02d}:{sent_at.minute:02d}'
                 entries.append(f'{heading}\n“{entry.quote}” （发送于{sent}）\n{comment}。')
             elif support:
-                entries.append(f'{heading}\n有 {support} 条支持线索，但没有可公开引用的原话。')
+                entries.append(f'{heading}\n本轮引用了 {support} 条支持线索，但没有可公开引用的原话。')
             else:
-                entries.append(f'{heading}\n证据不足，没有可支持这一倾向的合适原话。')
+                entries.append(f'{heading}\n本轮没有引用到可公开的支持原话。')
         return reply + '\n\n💬 群员圣经\n' + '\n\n'.join(entries)

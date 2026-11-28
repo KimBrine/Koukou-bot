@@ -79,7 +79,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('INTP', value)
         self.assertIn('娱乐猜测', value)
         self.assertIn('💬 群员圣经', value)
-        self.assertEqual(value.count('有 1 条支持线索，但没有可公开引用的原话。'), 4)
+        self.assertEqual(value.count('本轮引用了 1 条支持线索，但没有可公开引用的原话。'), 4)
 
     async def test_semantic_intent_only_accepts_targets_copied_from_request(self):
         request = '帮我看看 [@110011] 的性格更靠近十六型里的哪一类'
@@ -147,10 +147,10 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         answer = await checker.infer(100, '7', before_id='command', before_time=before,
                                      current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertIn('💬 群员圣经', answer)
-        labels = ('I（内向）· 证据较强（支持 4 / 相反 0）',
-                  'N（直觉）· 证据较强（支持 2 / 相反 0）',
-                  'T（思考）· 证据较强（支持 2 / 相反 0）',
-                  'P（知觉）· 证据偏弱（支持 1 / 相反 0）')
+        labels = ('I（内向）· 引用依据 4 条支持 / 0 条相反',
+                  'N（直觉）· 引用依据 2 条支持 / 0 条相反',
+                  'T（思考）· 引用依据 2 条支持 / 0 条相反',
+                  'P（知觉）· 引用依据 1 条支持 / 0 条相反')
         times = ('12月31日 23:59', '01月01日 00:00', '01月01日 23:59', '01月01日 23:59')
         for index, (label, text, sent) in enumerate(zip(labels, safe, times), 1):
             self.assertIn(f'{index}. {label}\n“{text}” （发送于{sent}）', answer)
