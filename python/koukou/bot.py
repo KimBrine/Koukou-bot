@@ -182,6 +182,10 @@ class Bot:
         return False
 
     async def handle(self, event):
+        if getattr(self.onebot, 'account_mismatch', False):
+            return
+        if getattr(self.onebot, 'expected_id', '') and not getattr(self.onebot, 'account_verified', False):
+            return
         if event.get("post_type") == "notice":
             if not self.onebot.timeline.accept(event):
                 return

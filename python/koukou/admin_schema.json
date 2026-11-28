@@ -2,6 +2,7 @@
   {"key":"ONEBOT_IMPLEMENTATION","label":"OneBot实现","hint":"auto、napcat、llbot或snowluma；仅用于OneBot实例，不会切换官方OpenID身份。","live":false,"type":"text"},
   {"key":"ONEBOT_WS_URL","label":"OneBot WebSocket地址","hint":"SnowLuma使用本机Universal WebSocket，例如ws://127.0.0.1:3012/；保存后重启此独立实例。","live":false,"type":"text"},
   {"key":"ONEBOT_ACCESS_TOKEN","label":"OneBot连接令牌","hint":"与SnowLuma网络配置保持一致；留空保存不改变现有令牌。","live":false,"type":"secret"},
+  {"key":"BOT_QQ","label":"期望机器人QQ（登录核验）","hint":"填写本实例应登录的机器人QQ；实际登录不一致时停止所有发送。留空仅警告、不自动阻断。","live":true,"type":"text","wide":true},
   {"key":"TYPING_STATUS_ENABLED","label":"私聊显示“正在输入”","hint":"仅SnowLuma的私聊输入状态接口；生成期间提示，结束时清除。不是逐字写入QQ输入框，失败不阻止文字回复。","live":true,"type":"bool"},
   {"key":"REPLY_PACING_ENABLED","label":"按回复长度调整等待","hint":"完整回答生成后按字数等待，再完整发送；不截断、不逐字刷屏。不能保证降低检测或封号风险。","live":true,"type":"bool"},
   {"key":"REPLY_PACING_MODE","label":"等待长度计算方式","hint":"按字或文字单元（中文按字，拉丁文按单词）；只影响等待时间。","live":true,"type":"text"},

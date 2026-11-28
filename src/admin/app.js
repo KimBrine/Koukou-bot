@@ -263,6 +263,8 @@ function accountStatusText(b = {}) {
     if (b.statusError === '控制台未响应') return '控制台未响应'
     return ({preview:'官方连接预览',preparing:'正在获取新二维码',qr:'等待扫码绑定',unbound:'官方机器人未绑定',connecting:'官方连接中',bound:'已绑定，等待连接',canceled:'绑定已取消',error:'官方连接异常'}[state.backend?.binding?.phase]) || '官方连接未就绪'
   }
+  if (b.identityMismatch === true) return 'QQ 账号不匹配（已停止发送）'
+  if (b.identityEnforced === true && b.online === true && b.identityVerified !== true) return 'QQ 身份待核验'
   if (b.online === true) return '机器人在线'
   if (b.qqOnline === false) return 'QQ 已离线'
   if (b.qqGood === false) return 'QQ 服务异常'
@@ -274,7 +276,8 @@ function accountStatusText(b = {}) {
 function updateSideStatus(b = {}) {
   const dot = document.getElementById('sideDot')
   const label = document.getElementById('sideStatus')
-  if (dot) dot.className = 'dot ' + (b.online === true ? 'ok' : 'bad')
+  const healthy = b.online === true && b.identityMismatch !== true
+  if (dot) dot.className = 'dot ' + (healthy ? 'ok' : 'bad')
   if (label) label.textContent = accountStatusText(b) + (officialMode() ? '' : b.selfId ? ' · ' + b.selfId : '')
 }
 function updateStatusText(){
@@ -330,7 +333,7 @@ function overviewCards(){
     ['官方机器人', dot(b.online === true) + ' ' + accountStatusText(b), state.backend?.appId ? 'AppID ' + esc(state.backend.appId) : '绑定后显示应用身份'],
   ] : [
     ['OneBot 连接', (b.onebotConnected ? dot(true) + ' 已连接' : dot(false) + ' 未连接'), esc(b.onebotUrl)],
-    ['QQ 账号', dot(b.online === true) + ' ' + (snowlumaMode() && !b.online ? '待核验' : accountStatusText(b)), esc(b.nickname || '') + (b.selfId && (!snowlumaMode() || b.online === true) ? (' · QQ ' + esc(b.selfId)) : '') + (b.probeCheckedAt ? (' · ' + new Date(b.probeCheckedAt).toLocaleTimeString('zh-CN',{hour12:false}) + ' 实际连接核验') : '') + (b.statusError ? ' · ' + esc(b.statusError) : '')],
+    ['QQ 账号', dot(b.online === true && b.identityMismatch !== true) + ' ' + (snowlumaMode() && !b.online ? '待核验' : accountStatusText(b)), esc(b.nickname || '') + (b.selfId && (!snowlumaMode() || b.online === true) ? (' · QQ ' + esc(b.selfId)) : '') + (b.expectedId ? (' · 期望 ' + esc(b.expectedId)) : ' · 未配置期望账号') + (b.identityMismatch ? ' · 发送已停止' : b.probeCheckedAt ? (' · ' + new Date(b.probeCheckedAt).toLocaleTimeString('zh-CN',{hour12:false}) + ' 实际连接核验') : '') + (b.statusError ? ' · ' + esc(b.statusError) : '')],
     snowlumaMode()
       ? ['SnowLuma 管理面板', dot(state.backend.snowluma?.panelStatus === 'ready') + ' ' + snowlumaPanelLabel(), '<a href="#login">查看接入状态 →</a>']
       : ['NapCat 服务端口', b.napcatPort ? (dot(true) + ' 已监听') : (dot(false) + ' 未开放'), '端口 ' + (b.napcatPortNumber || '—')],
@@ -380,7 +383,7 @@ function pageOverview(){
     '<div class="mut" style="margin-top:8px">当前管理员：' + (admins.length ? admins.map(protocolIdentityHTML).join('、') : officialMode() ? '未配置，未继承旧账号权限' : '未配置（群总结等沿用公开范围；清除记忆须显式配置管理员）') + '</div>',
     '</section>'
   ].join('')
-  return '<div class="hero"><span class="hero-status" id="heroStatus">' + dot(b.online === true) + ' ' + accountStatusText(b) + '</span>' +
+  return '<div class="hero"><span class="hero-status" id="heroStatus">' + dot(b.online === true && b.identityMismatch !== true) + ' ' + accountStatusText(b) + '</span>' +
     '<h1>机器人工作台</h1><div class="sub"><span id="updatedAt">' + new Date().toLocaleTimeString('zh-CN',{hour12:false}) + '</span> 更新 · 集中管理运行状态与操作</div></div>' +
     overviewCards() + officialConnectionCard() + officialCapabilityBanner() +
     '<div class="section-head"><h2>常用操作</h2><span class="note">操作作用于当前机器人</span></div>' +
@@ -1359,11 +1362,15 @@ function snowlumaStatusHTML(){
   const gateway = state?.backend?.snowluma || {}
   const unknown = bot.statusError === '控制台未响应'
   const online = bot.online === true && bot.probeVerified === true
+  const enforced = bot.identityEnforced === true
+  const verified = bot.identityVerified === true && bot.identityMismatch !== true
+  const mismatch = bot.identityMismatch === true
   const ws = bot.onebotConnected ? '已连接' : '未连接'
-  const account = online ? '已核验在线' : '待核验'
   let hint = '连接后会自动更新状态。'
   if (unknown) hint = 'Koukou 控制台暂未响应，请稍后刷新。'
   else if (gateway.preview) hint = '当前为预览模式。请用桌面的「启动SnowLuma机器人」开启连接。'
+  else if (mismatch) hint = `当前登录 QQ ${esc(bot.selfId || '未知')} 与期望机器人 QQ ${esc(bot.expectedId || '未配置')} 不一致，所有发送已停止。请切回正确账号，或在下方连接设置中修改期望账号后重新核验。`
+  else if (!enforced) hint = '尚未配置期望机器人 QQ，无法自动阻断错号发送。请在下方 OneBot 连接设置中填写 BOT_QQ。'
   else if (gateway.panelStatus === 'unreachable') hint = '本机面板暂不可访问。可再次运行桌面的「启动SnowLuma机器人」检查服务。'
   else if (gateway.panelStatus === 'unexpected') hint = '5099 端口的响应与 SnowLuma 面板不符，请检查端口占用。'
   else if (!bot.onebotConnected) hint = '请在 SnowLuma 面板完成首次设置并接入已登录的 QQ。若已接入，请核对 Universal WebSocket 地址和连接令牌。'
@@ -1371,8 +1378,11 @@ function snowlumaStatusHTML(){
   return `<dl class="snowluma-status">
     <div><dt>SnowLuma 面板</dt><dd>${snowlumaPanelLabel()}</dd></div>
     <div><dt>OneBot WebSocket</dt><dd>${unknown ? '状态暂不可读' : ws}</dd><small>${esc(bot.onebotUrl || '—')}</small></div>
-    <div><dt>QQ 账号</dt><dd>${unknown ? '状态暂不可读' : account}${online && bot.selfId ? ' · ' + esc(bot.selfId) : ''}</dd></div>
-  </dl><p class="note">${hint}</p>${gateway.restartNeeded ? '<p class="note"><strong>连接设置已保存，重启机器人后生效。</strong> 上面显示的是本次启动使用的地址。</p>' : ''}`
+    <div><dt>期望机器人 QQ</dt><dd>${bot.expectedId ? esc(bot.expectedId) : '<span class="bad">未配置</span>'}</dd></div>
+    <div><dt>当前登录 QQ</dt><dd>${unknown ? '状态暂不可读' : (bot.selfId ? esc(bot.selfId) : '未读取')}${bot.nickname ? ' · ' + esc(bot.nickname) : ''}</dd></div>
+    <div><dt>登录账号核验</dt><dd>${unknown ? '状态暂不可读' : (mismatch ? '<span class="bad">不匹配，发送已停止</span>' : verified ? '<span class="ok">已核验</span>' : enforced ? '<span class="bad">待核验</span>' : '<span class="bad">未启用</span>')}</dd></div>
+    <div><dt>发送保护</dt><dd>${mismatch ? '<span class="bad">已阻断</span>' : enforced ? (verified ? '<span class="ok">已启用</span>' : '等待核验') : '未启用'}</dd></div>
+  </dl><p class="note">${hint}</p><div class="flexbar"><button class="btn" data-account-verify>重新核验当前登录</button></div>${gateway.restartNeeded ? '<p class="note"><strong>连接设置已保存，重启机器人后生效。</strong> 上面显示的是本次启动使用的地址。</p>' : ''}`
 }
 function paintSnowlumaStatus(){
   const box = document.getElementById('snowlumaStatus')
@@ -1381,6 +1391,25 @@ function paintSnowlumaStatus(){
   if (box.dataset.view === html) return
   box.innerHTML = html
   box.dataset.view = html
+}
+async function verifyAccount(button){
+  if (button) button.disabled = true
+  try {
+    const result = await api('/api/action/account-verify')
+    const status = { ...result }
+    delete status.ok
+    state = { ...state, bot: { ...(state?.bot || {}), ...status } }
+    updateSideStatus(state.bot)
+    if (page === 'login' && snowlumaMode()) paintSnowlumaStatus()
+    if (result.identityMismatch) toast('核验失败：当前登录 QQ 与期望机器人 QQ 不一致，发送已停止', true)
+    else if (!result.identityEnforced) toast('已读取登录 QQ；请先配置期望机器人 QQ 才能自动阻断错号', true)
+    else if (result.identityVerified) toast('已核验：当前登录 QQ ' + (result.selfId || '') + ' 与期望账号一致')
+    else toast('已读取登录 QQ，但尚未完成核验', true)
+  } catch (error) {
+    toast('核验失败：' + error.message, true)
+  } finally {
+    if (button) button.disabled = false
+  }
 }
 function exchangeSnowlumaMessage(panel, message, replyType, timeout, repeat = false) {
   return new Promise(resolve => {
@@ -1459,7 +1488,7 @@ function pageLogin(){
     <details class="card">
       <summary>OneBot 连接设置</summary>
       <p class="note">默认使用本机 Universal WebSocket。地址与令牌须和 SnowLuma 的网络配置一致。</p>
-      ${configForm(['ONEBOT_WS_URL','ONEBOT_ACCESS_TOKEN'],'保存后可在本页重启机器人；QQ 登录由 SnowLuma 面板管理。',{scope:'snowluma'})}
+      ${configForm(['BOT_QQ','ONEBOT_WS_URL','ONEBOT_ACCESS_TOKEN'],'保存后可在本页重启机器人；QQ 登录由 SnowLuma 面板管理。',{scope:'snowluma'})}
       ${state?.backend?.snowluma?.preview ? '' : '<div class="flexbar"><button class="btn" data-act="restart-bot">重启机器人</button></div>'}
     </details>`
   return `<section class="card"><h2>当前 QQ 账号</h2>
@@ -1538,6 +1567,11 @@ async function switchQqAccount(uin) {
 // 结构测试的 vm 沙箱里没有 addEventListener，要先判一下
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('click', (e) => {
+    const verify = e.target && e.target.closest ? e.target.closest('[data-account-verify]') : null
+    if (verify) {
+      if (page === 'login' && snowlumaMode()) verifyAccount(verify)
+      return
+    }
     const el = e.target && e.target.closest ? e.target.closest('[data-qq-uin]') : null
     if (!el || page !== 'login') return
     switchQqAccount(el.dataset.qqUin)
@@ -2997,7 +3031,7 @@ async function refreshStateUI() {
       const updated = document.getElementById('updatedAt')
       if (updated) updated.textContent = new Date().toLocaleTimeString('zh-CN',{hour12:false})
       const hero = document.getElementById('heroStatus')
-      if (hero) hero.innerHTML = '<span class="dot ' + (state.bot.online === true ? 'ok' : 'bad') + '"></span> ' + accountStatusText(state.bot)
+      if (hero) hero.innerHTML = '<span class="dot ' + (state.bot.online === true && state.bot.identityMismatch !== true ? 'ok' : 'bad') + '"></span> ' + accountStatusText(state.bot)
     }
   } catch(e) {
     state = { ...state, bot:{ ...state?.bot, online:false, connected:false, onebotConnected:false, qqOnline:null, statusError:'控制台未响应' } }

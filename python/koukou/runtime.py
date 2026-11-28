@@ -232,7 +232,7 @@ class Runtime:
             self.memory = Memory(config.data_dir, limit=int(bounded(config, 'HISTORY_LIMIT', 99, 4, 200)))
             self.long_memory = LongMemory(config.data_dir, None if preview else self.models.role('memory'), max_chars=int(bounded(config, 'LONG_MEMORY_MAX_CHARS', 6000, 300, 6000)))
             self.plugins = PluginManager(config.root, config)
-            self.onebot = None if preview else onebot or OneBot(config.get('ONEBOT_WS_URL', 'ws://127.0.0.1:3001'), config.get('ONEBOT_ACCESS_TOKEN'), session=self.session)
+            self.onebot = None if preview else onebot or OneBot(config.get('ONEBOT_WS_URL', 'ws://127.0.0.1:3001'), config.get('ONEBOT_ACCESS_TOKEN'), session=self.session, expected_id=config.get('BOT_QQ', ''))
             self.admin = Admin(config, self.plugins, self.memory, self.long_memory, onebot=self.onebot,
                                model=None if preview else self.models.role('summary'),
                                sticker_tag_model=None if preview else self.models.role('sticker-tag'))

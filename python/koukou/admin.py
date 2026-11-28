@@ -236,6 +236,7 @@ class Admin:
             "id-check": self.id_check_members, "id-check-kick": self.id_check_kick,
             "qq-login-state": self.login_state, "qq-login-qrcode": self.login_qrcode,
             "qq-switch-account": self.login_switch, "qq-logout": self.login_logout,
+            "account-verify": self.verify_account,
             "restart-bot": lambda _: self.lifecycle.restart_bot(),
             "shutdown-native": self.shutdown_native,
             "restart-napcat": lambda _: self.lifecycle.restart_protocol(),
@@ -680,6 +681,14 @@ class Admin:
         if self.quiet_greetings is None:
             raise RuntimeError('当前仅为控制台预览，QQ连接已禁用')
         return await self.quiet_greetings.catch_up_morning()
+
+    async def verify_account(self, _):
+        if self.onebot is None:
+            raise RuntimeError('当前仅为控制台预览，QQ连接已禁用')
+        status = await self.onebot.refresh_status()
+        if status.get('identityMismatch'):
+            self.logger.warning('QQ登录核验失败：%s', status.get('identityError'))
+        return {'ok': True, **status}
 
     async def summary(self, p):
         if official(self.config):
@@ -1180,6 +1189,10 @@ class Admin:
             raise ValueError("配置项无效")
         # Preserve secret values on blank submissions, as the existing UI expects.
         clean = {key: str(value) for key, value in patch.items() if value != "" or allowed[key]["type"] != "secret"}
+        if 'BOT_QQ' in clean:
+            clean['BOT_QQ'] = clean['BOT_QQ'].strip()
+            if clean['BOT_QQ'] and not re.fullmatch(r'[1-9]\d{4,14}', clean['BOT_QQ']):
+                raise ValueError('期望机器人QQ号格式无效')
         validate_settings(self.config, clean, self.official_transport)
         if official(self.config) and any(clean.get(key,'').strip() for key in ['ONEBOT_WS_URL','ONEBOT_ACCESS_TOKEN']):
             raise ValueError('SnowLuma使用原QQ身份，请配置独立OneBot实例；不能覆盖当前官方OpenID实例')
@@ -1225,6 +1238,10 @@ class Admin:
             # persona. Keep in-progress upload drafts and unrelated replies valid.
             self.config.persona_revision=revision
         else:mutate()
+        if 'BOT_QQ' in clean and self.onebot is not None:
+            set_expected = getattr(self.onebot, 'set_expected', None)
+            if set_expected is not None:
+                set_expected(clean['BOT_QQ'])
         if learn_on:
             self.stickers.for_chat().resume_learning()
         live = sum(bool(allowed[key].get("live")) for key in clean)

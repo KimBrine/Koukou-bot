@@ -20,11 +20,15 @@ class OneBotError(RuntimeError):
 
 
 class OneBot:
-    def __init__(self, url, token="", session=None, on_event=None):
+    def __init__(self, url, token="", session=None, on_event=None, expected_id=""):
         self.url, self.token, self.http = url, token, session
         self.on_event = on_event
         self.ws = None
         self.self_id = ""
+        self.expected_id = str(expected_id or "").strip()
+        self.nickname = ""
+        self.account_verified, self.account_mismatch = False, False
+        self.account_checked_at, self.account_error = 0, ""
         self.timeline = Timeline()
         self.pending, self.tasks = {}, set()
         self.stopping, self.online, self.probe_verified = False, False, False
@@ -34,6 +38,17 @@ class OneBot:
         self.log = logging.getLogger("koukou.onebot")
 
     async def api(self, action, params=None, timeout=None):
+        outbound = action.startswith(("send_", "upload_")) or action == "set_input_status"
+        if outbound and self.account_mismatch:
+            raise OneBotError(
+                f"当前登录QQ {self.self_id or '未知'} 与期望机器人QQ {self.expected_id} 不一致，已停止发送",
+                action=action, code="ACCOUNT_MISMATCH",
+            )
+        if outbound and self.expected_id and not self.account_verified:
+            raise OneBotError(
+                f"登录账号尚未完成核验（期望机器人QQ {self.expected_id}），已停止发送",
+                action=action, code="ACCOUNT_UNVERIFIED",
+            )
         owner = self.ws
         if owner is None or owner.closed:
             raise OneBotError("OneBot未连接", action=action)
@@ -78,6 +93,12 @@ class OneBot:
                 self.invalidate_account()
                 self.schedule_probe()
             self.self_id = id
+            if self.expected_id:
+                self.account_mismatch = id != self.expected_id
+                self.account_verified = not self.account_mismatch
+                self.account_checked_at = int(time.time()*1000)
+                self.account_error = (f"当前登录QQ {id} 与期望机器人QQ {self.expected_id} 不一致"
+                                      if self.account_mismatch else "")
         if data.get("post_type") == "meta_event" and data.get("meta_event_type") == "heartbeat":
             if data.get("status", {}).get("online") is False:
                 self.invalidate_account()
@@ -98,10 +119,31 @@ class OneBot:
     def invalidate_account(self):
         self.account_version += 1
         self.online, self.probe_verified = False, False
+        self.account_verified, self.account_mismatch = False, False
+        self.account_error = ""
         self.timeline.end()
         for owner, future in list(self.pending.values()):
             if not future.done():
                 future.set_exception(OneBotError("QQ账号或登录态变化，操作结果未知", outcome_unknown=True))
+
+    def set_expected(self, value):
+        value = str(value or "").strip()
+        if value and not re.fullmatch(r'[1-9]\d{4,14}', value):
+            raise ValueError("期望机器人QQ号格式无效")
+        self.expected_id = value
+        if self.self_id:
+            self.account_mismatch = bool(value and self.self_id != value)
+            self.account_verified = not self.account_mismatch
+            self.account_checked_at = int(time.time()*1000)
+            self.account_error = (f"当前登录QQ {self.self_id} 与期望机器人QQ {value} 不一致"
+                                  if self.account_mismatch else "")
+        else:
+            self.account_mismatch, self.account_verified, self.account_error = False, False, ""
+        if self.ws is not None and not self.ws.closed:
+            try:
+                self.schedule_probe()
+            except RuntimeError:
+                pass
 
     def schedule_probe(self):
         if self.probe_task and not self.probe_task.done():
@@ -130,8 +172,15 @@ class OneBot:
             if reported.get("online") is True and info.get("user_id"):
                 await self.api("get_group_list")
                 if self.ws is owner and version == self.account_version:
-                    changed = not self.online or self.self_id != str(info["user_id"])
-                    self.self_id = str(info["user_id"])
+                    actual = str(info["user_id"])
+                    self.nickname = str(info.get("nickname") or "")
+                    self.account_checked_at = int(time.time()*1000)
+                    self.account_mismatch = bool(self.expected_id and actual != self.expected_id)
+                    self.account_verified = not self.account_mismatch
+                    self.account_error = (f"当前登录QQ {actual} 与期望机器人QQ {self.expected_id} 不一致"
+                                          if self.account_mismatch else "")
+                    changed = not self.online or self.self_id != actual
+                    self.self_id = actual
                     self.online, self.probe_verified = True, True
                     if changed:
                         self.account_version += 1
@@ -145,8 +194,17 @@ class OneBot:
         return self.status()
 
     def status(self):
+        verified = bool(self.online and self.probe_verified and self.account_verified and not self.account_mismatch)
         return {"connected": self.ws is not None and not self.ws.closed, "online": self.online,
-                "probeVerified": self.probe_verified, "selfId": self.self_id, "accountVersion": self.account_version}
+                "probeVerified": self.probe_verified, "selfId": self.self_id, "accountVersion": self.account_version,
+                "nickname": self.nickname, "expectedId": self.expected_id,
+                "identityVerified": verified, "identityEnforced": bool(self.expected_id),
+                "identityMismatch": self.account_mismatch, "identityCheckedAt": self.account_checked_at,
+                "identityError": self.account_error}
+
+    def account_ready(self):
+        return bool(self.online and self.probe_verified and not self.account_mismatch
+                    and (not self.expected_id or self.account_verified))
 
     async def run(self):
         import aiohttp

@@ -65,7 +65,7 @@ class QuietGreetings:
     def valid(self, context, kind, cycle):
         group, at = context['groupId'], self.now()
         health = self.onebot.status()
-        if self.stopped or not self.config.enabled('QUIET_GREETINGS_ENABLED', False) or not health.get('online') or not health.get('probeVerified', True) or group not in self.config.ids('WHITELIST_GROUPS'):
+        if self.stopped or not self.config.enabled('QUIET_GREETINGS_ENABLED', False) or not health.get('online') or not health.get('probeVerified', True) or health.get('identityMismatch') or not health.get('identityVerified', True) or group not in self.config.ids('WHITELIST_GROUPS'):
             return False
         current = self.context(group)
         if current is None or current['spec'] != context['spec'] or current['hash'] != context['hash']:
