@@ -345,8 +345,10 @@ class Runtime:
             if isinstance(result, dict):
                 url = str(result.get('url') or result.get('data', {}).get('url') or '')
         maximum = int(bounded(self.config, 'VISION_MAX_IMAGE_BYTES', 6*1024*1024, 100000, 32*1024*1024))
+        proxy = self.config.get('VISION_IMAGE_PROXY', '').strip()
         data, mime = await fetch_public(url, maximum=maximum,
-            timeout=bounded(self.config, 'VISION_IMAGE_TIMEOUT_MS', 20000, 5000, 180000)/1000)
+            timeout=bounded(self.config, 'VISION_IMAGE_TIMEOUT_MS', 20000, 5000, 180000)/1000,
+            proxy=proxy, allow_fake_ip=bool(proxy))
         if not data or image_mime(data) != mime:
             raise ValueError('图片内容与格式不一致')
         return {'type': 'image_url', 'image_url': {'url': 'data:'+mime+';base64,'+base64.b64encode(data).decode()}}

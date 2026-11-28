@@ -14,6 +14,16 @@ def public_ip(value):
     return ip.is_global and not ip.is_multicast
 
 
+def fake_ip(value):
+    """Clash-style fake-IP answers are only usable through an explicit proxy."""
+    try:
+        ip = ipaddress.ip_address(value.split('%')[0])
+        return (ip in ipaddress.ip_network('198.18.0.0/15')
+                or ip in ipaddress.ip_network('2001:2::/48'))
+    except ValueError:
+        return False
+
+
 def validate_url(url):
     value = urlsplit(url)
     if value.scheme not in {'http', 'https'} or not value.hostname or value.username or value.password:
@@ -63,16 +73,16 @@ def origin(url):
     return value.scheme.lower(), value.hostname, value.port or (443 if value.scheme == 'https' else 80)
 
 
-async def _public_proxy_target(url):
+async def _public_proxy_target(url, *, allow_fake_ip=False):
     """A proxy resolves destinations itself, so validate DNS before handing it a URL."""
     value = validate_url(url)
     rows = await asyncio.get_running_loop().getaddrinfo(value.hostname, value.port or (443 if value.scheme == 'https' else 80), type=socket.SOCK_STREAM)
-    if not rows or any(not public_ip(row[4][0]) for row in rows):
+    if not rows or any(not public_ip(row[4][0]) and not (allow_fake_ip and fake_ip(row[4][0])) for row in rows):
         raise ValueError('资源地址指向非公开网络')
 
 
 async def request(url, *, method='GET', maximum=6*1024*1024, timeout=15,
-                  headers=None, payload=None, proxy='', configured=False):
+                  headers=None, payload=None, proxy='', configured=False, allow_fake_ip=False):
     """Read at most maximum decoded bytes, including chunked/compressed responses.
 
     configured=True is only for an administrator-selected service endpoint. It allows
@@ -106,7 +116,7 @@ async def request(url, *, method='GET', maximum=6*1024*1024, timeout=15,
                     else:
                         validate_url(url)
                         if proxy:
-                            await _public_proxy_target(url)
+                            await _public_proxy_target(url, allow_fake_ip=allow_fake_ip)
                     async with session.request(method, url, headers=request_headers, json=payload,
                                                proxy=proxy or None, allow_redirects=False) as response:
                         if response.status in {301, 302, 303, 307, 308}:
@@ -139,8 +149,9 @@ async def request(url, *, method='GET', maximum=6*1024*1024, timeout=15,
         await resolver.close()
 
 
-async def fetch_public(url, *, maximum=6*1024*1024, timeout=15, headers=None):
-    response = await request(url, maximum=maximum, timeout=timeout, headers=headers)
+async def fetch_public(url, *, maximum=6*1024*1024, timeout=15, headers=None, proxy='', allow_fake_ip=False):
+    response = await request(url, maximum=maximum, timeout=timeout, headers=headers,
+                             proxy=proxy, allow_fake_ip=allow_fake_ip)
     if not response.ok:
         raise ValueError(f'资源请求失败 HTTP {response.status}')
     return response.content, response.mime

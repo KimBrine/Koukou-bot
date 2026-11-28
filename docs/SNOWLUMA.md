@@ -62,4 +62,14 @@ ONEBOT_ACCESS_TOKEN=<与SnowLuma配置一致的私有令牌>
 
 输入状态接口不等于真的把字符逐个写入QQ客户端输入框。目前没有验证“输入框状态/内容决定封号计分”的说法，上述设置和更换客户端都不能保证绕过平台检测或避免封号。
 
+## 图片读取
+
+`/Q` 和普通消息都可以读取引用消息里的图片：程序会把当前消息和引用消息的图片一起交给视觉模型，并要求引用图片按“历史资料”处理。若 SnowLuma/Clash 使用 fake-IP DNS，QQ 图片域名会解析到 `198.18.0.0/15` 或 `2001:2::/48`，直连会被安全策略拒绝；此时在实例配置中设置本机 HTTP 代理：
+
+```dotenv
+VISION_IMAGE_PROXY=http://127.0.0.1:7897
+```
+
+只有显式配置代理时才允许 fake-IP；代理应指向可信的本机 Clash，不要把图片下载暴露到公网。公开示例默认留空，部署者按自己的网络环境填写。
+
 依据：[SnowLuma接入与配置](https://snowluma.github.io/en/docs/guide/configuration)、[输入状态动作](https://snowluma.github.io/en/docs/api/extended/set_input_status)。

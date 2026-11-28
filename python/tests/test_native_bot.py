@@ -63,6 +63,43 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             member = await self.bot.resolve_mbti_member(event, SimpleNamespace(mentions=[]), label, quote)
             self.assertEqual(member, (str(target), '甲同学'))
 
+    async def test_question_quoted_image_is_sent_to_vision(self):
+        quote_id, image_url = '951361819', 'https://multimedia.example/image.jpg'
+        seen, prompts = [], []
+        async def api(action, params):
+            if action == 'get_msg':
+                self.assertEqual(params, {'message_id': quote_id})
+                return {'message_id': quote_id, 'group_id': 200000002, 'user_id': 200000099,
+                        'message': [{'type': 'image', 'data': {'url': image_url, 'file': 'quoted.jpg'}}],
+                        'sender': {'card': '乙同学'}}
+            raise AssertionError(action)
+        class Vision:
+            async def describe(self, system, ask, images, **kwargs):
+                seen.append((ask, images))
+                return '图中文字是测试内容'
+        class Model:
+            async def chat(self, prompt, messages, **kwargs):
+                prompts.append(prompt)
+                return '图中写的是测试内容。'
+        self.bot.onebot.api = api
+        self.bot.vision = Vision()
+        self.bot.model = Model()
+        async def load_image(image):
+            self.assertEqual(image.get('url'), image_url)
+            return {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,AA=='}}
+        self.bot.load_image = load_image
+        event = self.event(id=100)
+        event['message'] = [
+            {'type': 'reply', 'data': {'id': quote_id}},
+            {'type': 'at', 'data': {'qq': self.bot.onebot.self_id}},
+            {'type': 'text', 'data': {'text': '/Q 翻译这张图的拼音'}},
+        ]
+        await self.bot.handle(event)
+        self.assertEqual(seen[0][0], '/Q 翻译这张图的拼音')
+        self.assertEqual(seen[0][1], ['data:image/jpeg;base64,AA=='])
+        self.assertIn('图中文字是测试内容', prompts[0])
+        self.assertEqual(self.output, ['图中写的是测试内容。'])
+
     async def test_group_addressed_mbti_uses_verified_target(self):
         from types import SimpleNamespace
         caller, target = 200000011, 200000099
