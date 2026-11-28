@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, semantic_target
+from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, read_type, semantic_target
 from koukou.models import ModelQueueTimeout
 
 
@@ -80,6 +80,31 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('娱乐猜测', value)
         self.assertIn('💬 群员圣经', value)
         self.assertEqual(value.count('本轮引用了 1 条支持线索，但没有可公开引用的原话。'), 4)
+
+    async def test_peer_baseline_is_separate_and_type_pass_breaks_default(self):
+        before = 1767283200
+        target = [{'id': f't{i}', 'time': before-i, 'userId': '7',
+                   'text': f'我最近在尝试不同的表达方式，也会主动接住大家的话题{i}'} for i in range(1, 7)]
+        peers = [{'id': f'p{i}', 'time': before-20-i, 'userId': str(8 + i),
+                  'text': '群友自己的具体聊天内容'} for i in range(1, 5)]
+        calls = []
+        async def chat(prompt, messages, **options):
+            calls.append((prompt, messages))
+            if prompt.startswith('你是群聊人格观察者'):
+                return 'ENFP，更关注可能性，也比群友更主动表达自己的感受。'
+            return json.dumps(guess_payload('ENFP'), ensure_ascii=False)
+        checker = MemberMbti(None, None, history=SimpleNamespace(),
+                             archive=SimpleNamespace(read=lambda *_: target + peers))
+        value = await checker.infer(100, '7', before_id='command', before_time=before,
+                                    current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertIn('ENFP', value)
+        self.assertEqual(len(calls), 2)
+        self.assertIn(target[0]['text'], [item['text'] for item in json.loads(calls[1][1][0]['content'])])
+        self.assertIn('群友A', calls[1][1][1]['content'])
+        self.assertNotIn('群友自己的具体聊天内容', json.dumps(calls[1][1][0], ensure_ascii=False))
+        self.assertEqual(read_type('{"type":"ENFP","reason":"更关注群友互动中的可能性"}'),
+                         ('ENFP', '更关注群友互动中的可能性'))
+        self.assertEqual(read_type('ISTJ，先核对事实再安排下一步')[0], 'ISTJ')
 
     async def test_semantic_intent_only_accepts_targets_copied_from_request(self):
         request = '帮我看看 [@110011] 的性格更靠近十六型里的哪一类'

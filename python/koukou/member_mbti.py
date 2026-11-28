@@ -33,10 +33,16 @@ TF：比较决策时更重视一致标准和逻辑后果，与更重视个人价
 JP：比较在外部事务中主动定计划、收束与推进，与保留选项、根据新信息调整和探索的表现。群聊随意、段子跳跃不等于知觉，没有提计划也不等于知觉。
 四组两端同等考虑，先找支持线索，也找相反线索和情境解释。给出完整四字母的娱乐猜测。线索较弱时综合当前发言选相对更贴近的一端，不套用默认字母，也不要为让结果多样而轮换类型。群聊里的活跃、礼貌、爱接梗、情绪表达或具体细节都可能只是场合行为，不能单独推出 E、S 或 F；不要默认某个常见群聊类型模板。每个轴先分别寻找相反极的解释，再决定。点评保持试探语气，单一话题、模板和角色扮演不能当成定论。不分析健康状况。
 support 和 counter 应尽量来自不同话题、不同时间的独立发言；同一件事的连续对话只算一条线索。只有一条支持时仍可给字母，但程序会把该维度标成弱推测；没有支持时用空数组，不编造依据。
+如果用户消息里附带“群友基线”，它只用于对比目标与本群平均交流风格的差异，不是目标成员的证据，不能把群友的行为、类型或原话套到目标身上。support/counter 的编号只能引用目标发言的 JSON 记录，引文也只能来自目标记录。
 只返回 JSON 对象，顶层恰好包含 dimensions、reason、quotes。
 dimensions 恰好包含 EI、SN、TF、JP 四个键。每项恰好包含 choice、support、counter。choice 必须是该组两个字母之一；support 是支持所选倾向的原记录 index 数组，counter 是相反线索的 index 数组。两数组各最多四个编号且不重叠。根据实际线索填写编号，找不到直接依据时允许空数组，不编造依据。不要返回完整类型，程序将组合四个判断。
 reason 是一句不超过85字的整体观察，不引用原话、名字或隐私。
 quotes 是数组，最多四项。每项恰好包含 letter、index、comment。针对已选出的每个字母，从 quote=true 的记录中选一条不同的发言，给出不超过45字的具体线索说明。该引文编号必须在对应组的 support 内。没有支持该组的可公开原话时省略该项，程序插入原文。"""
+
+TYPE_PROMPT = """你是群聊人格观察者。根据目标成员最近的发言，并参考附带的群友基线，做一次娱乐向 MBTI 猜测。
+群友基线只用于比较本群的交流风格，不是目标本人的证据，不能把群友的行为套到目标身上。
+先独立判断 EI、SN、TF、JP 四组相反倾向，不要因为群聊活跃、爱接话、礼貌、情绪表达或具体细节就默认 E/S/F，也不要把某个常见群聊类型当作默认答案。注意目标和群友相比有什么不同。
+只返回一行：四字母，一句不超过85字的整体观察。不要 JSON、不要引用原话、名字或隐私。"""
 
 REQUEST_PREFIX = r'(?:(?:请|麻烦|你|能不能|能|可以|帮我|帮忙|给我|来|替我)\s*)*'
 TRAIT_LABEL = r'(?:人格|性格)(?:类型|特点)?'
@@ -167,6 +173,46 @@ def evidence_rows(rows, user, start, end, before_id):
     return list(unique.values())
 
 
+def peer_context(rows, user, start, end, before_id, *, peers=3, per_peer=12):
+    """Anonymized group-style baseline; never used as target evidence or quotes."""
+    groups, seen = {}, set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        uid = str(row.get('userId') or '')
+        if not uid or uid == str(user):
+            continue
+        identifier = str(row.get('id') or '')
+        if not identifier or identifier == str(before_id):
+            continue
+        try:
+            at = float(row['time'])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not start <= at < end or not isinstance(row.get('text'), str):
+            continue
+        original = row['text'].strip()
+        if not clean_reply(original):
+            continue
+        text = re.sub(r'\[(?:图[片]|语音|视频|合并聊天记录|表情[^\]]*|@\d+)\]', ' ', original)
+        text = CONTACT.sub(' ', redact(text))
+        text = re.sub(r'\s+', ' ', text).strip()
+        if (len(re.findall(r'[^\W\d_]', text)) < 4 or re.search(r'mbti|十六型|人格|性格', text, re.I)):
+            continue
+        key = (uid, text.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        groups.setdefault(uid, []).append(text[:320])
+    ranked = sorted(groups.items(), key=lambda item: len(item[1]), reverse=True)[:peers]
+    if len(ranked) < 2:
+        return ''
+    lines = []
+    for index, (_, texts) in enumerate(ranked):
+        lines.append(f'群友{chr(65 + index)}：' + ' / '.join(texts[-per_peer:]))
+    return '\n'.join(lines)
+
+
 def observation(value, limit):
     if not isinstance(value, str):
         return ''
@@ -234,6 +280,29 @@ def read_guess(raw, evidence=(), *, with_evidence=False):
     return kind, reason, quotes
 
 
+def read_type(raw):
+    text = clean_reply(raw)
+    fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
+    if fenced:
+        text = fenced[1]
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if isinstance(value, dict) and value.keys() == {'type', 'reason'}:
+        kind, reason = value['type'], observation(value['reason'], 85)
+        if (isinstance(kind, str) and len(kind) == 4 and reason
+                and all(letter in axis for letter, axis in zip(kind.upper(), AXES))):
+            return kind.upper(), reason
+    match = re.match(r'\s*([EI][SN][TF][JP])(?![A-Z])\s*[，,：:、\-]?\s*(.+)', text, re.I | re.S)
+    if not match:
+        return None
+    kind, reason = match[1].upper(), observation(match[2].splitlines()[0], 85)
+    if not reason:
+        return None
+    return kind, reason
+
+
 class MemberMbti:
     def __init__(self, config, onebot, *, history=None, archive=None, logger=None):
         self.history = history or SummaryHistory(onebot, snowluma=config.get('ONEBOT_IMPLEMENTATION') == 'snowluma')
@@ -262,6 +331,7 @@ class MemberMbti:
             archive_failed = True
         if not current():
             return ''
+        pool = captured
         evidence = evidence_rows(captured, user, start, end, before_id)
         history_status = 'local'
         if len(evidence) < 6 or sum(len(item.text) for item in evidence) < 80:
@@ -273,7 +343,8 @@ class MemberMbti:
             if not current():
                 return ''
             history_status = history.get('reason') or 'read'
-            evidence = evidence_rows([*history['records'], *captured], user, start, end, before_id)
+            pool = [*history['records'], *captured]
+            evidence = evidence_rows(pool, user, start, end, before_id)
         model_started = time.monotonic()
         self.log.info('MBTI [%s] 历史阶段 %s，用时 %.2f 秒，有效发言 %d 条',
                       before_id, history_status, model_started - started, len(evidence))
@@ -285,6 +356,7 @@ class MemberMbti:
             evidence = [evidence[i*(len(evidence)-1)//95] for i in range(96)]
         samples = [{'index': index, 'text': item.text, 'quote': bool(item.quote)}
                    for index, item in enumerate(evidence, 1)]
+        context = peer_context(pool, user, start, end, before_id)
 
         def timing(stage, elapsed, attempt):
             self.log.info('MBTI [%s] %s用时 %.2f 秒（请求序号 %d）',
@@ -295,7 +367,29 @@ class MemberMbti:
             client = snapshot() if snapshot else model
             if not client:
                 return '当前没有可用的模型，暂时猜不了。'
-            raw = await client.chat(PROMPT, [{'role': 'user', 'content': json.dumps(samples, ensure_ascii=False, separators=(',', ':'))}],
+            kind_hint, reason_hint = '', ''
+            if context:
+                target_lines = '\n'.join(f'- {item.text}' for item in evidence[-40:])
+                try:
+                    type_raw = await client.chat(
+                        TYPE_PROMPT,
+                        [{'role': 'user', 'content': f'【目标近期发言】\n{target_lines}\n\n【群友基线，仅用于对比本群交流风格】\n{context}'}],
+                        temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
+                        reasoning_effort='high', timing=timing)
+                    parsed_type = read_type(type_raw)
+                    if parsed_type:
+                        kind_hint, reason_hint = parsed_type
+                        self.log.info('MBTI [%s] 群友基线初判 %s', before_id, kind_hint)
+                except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
+                    kind_hint, reason_hint = '', ''
+            prompt = PROMPT
+            if kind_hint:
+                prompt += f'\n本轮已由群友基线对比初判为 {kind_hint}。请只为这个四字母寻找支持和相反证据，支持不足用空数组，不得更改字母。'
+            messages = [{'role': 'user', 'content': json.dumps(samples, ensure_ascii=False, separators=(',', ':'))}]
+            if context:
+                messages.append({'role': 'user', 'content':
+                                 '【群友基线，仅用于对比本群交流风格，不是目标证据，不得引用或套用】\n' + context})
+            raw = await client.chat(prompt, messages,
                                     temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
                                     reasoning_effort='high', timing=timing)
         except ModelQueueTimeout:
@@ -320,8 +414,15 @@ class MemberMbti:
             return ''
         guessed = read_guess(raw, evidence, with_evidence=True)
         if not guessed:
+            if kind_hint:
+                return f'从群友基线对比看，我会猜 {kind_hint}。{reason_hint}。（娱乐猜测，本轮未生成可引用依据）'
             return '这几天的发言还看不出一致的倾向，先不硬猜。'
         kind, reason, quotes, counts = guessed
+        if kind_hint and kind != kind_hint:
+            self.log.info('MBTI [%s] 对比初判 %s 与逐轴结果 %s 不一致，采用对比判断', before_id, kind_hint, kind)
+            kind, reason, quotes, counts = kind_hint, reason_hint, {}, {}
+        elif kind_hint:
+            reason = reason_hint or reason
         self.log.info('MBTI [%s] 维度结果 %s', before_id, kind)
         reply = f'从近三天能查到的发言看，我会猜 {kind}。{reason}。（娱乐猜测，引用依据见下）'
         entries = []
