@@ -29,6 +29,7 @@ from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
 from .forward_records import expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
 from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
+from .summary_jobs import ambiguous_send
 from .vision import read_local_profile, VISION_DESCRIBE_PROMPT, QUESTION_VISION_PROMPT, VISION_DESCRIBE_ASK, sanitize_image_description, build_image_context_note
 from .question_mode import has_question_marker, is_question_mode, HINT as QUESTION_HINT
 from .transport_policy import official, unsupported_request, unavailable
@@ -582,7 +583,20 @@ class Bot:
                                                   before_time=event.get('time'), current=active, model=model)
             if result and active():
                 label = re.sub(r'[\s\[\]<>@]+', ' ', str(name)).strip()[:40] or '这位群员'
-                await self.send(event, f'{label}：{result}', revision)
+                pieces = f'{label}：{result}'.split('\n\n')
+                nodes = [{'type': 'node', 'data': {
+                    'name': self.config.get('BOT_NAME', 'Koukou'),
+                    'uin': self.onebot.self_id,
+                    'content': [{'type': 'text', 'data': {'text': piece}}],
+                }} for piece in pieces]
+                try:
+                    await self.onebot.api('send_group_forward_msg', {'group_id': group, 'messages': nodes}, timeout=120)
+                except Exception as error:
+                    if ambiguous_send(error):
+                        raise
+                    for piece in pieces:
+                        if active():
+                            await self.send(event, piece, revision)
         finally:
             self.mbti_running.discard(group)
 

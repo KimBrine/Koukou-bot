@@ -442,4 +442,4 @@ class MemberMbti:
                 entries.append(f'{heading}\n本轮引用了 {support} 条支持线索，但没有可公开引用的原话。')
             else:
                 entries.append(f'{heading}\n本轮没有引用到可公开的支持原话。')
-        return reply + '\n\n💬 群员圣经\n' + '\n\n'.join(entries)
+        return reply + '\n\n💬 群员圣经\n' + entries[0] + '\n\n' + '\n\n'.join(entries[1:])

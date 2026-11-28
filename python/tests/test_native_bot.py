@@ -104,7 +104,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         caller, target = 200000011, 200000099
         queried = []
-        async def api(action, params):
+        async def api(action, params, timeout=None):
             if action == 'get_group_member_list':
                 self.assertEqual(params, {'group_id':200000002})
                 return [{'user_id':target, 'group_id':200000002, 'card':'甲同学'}]
@@ -162,7 +162,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         member_id = 200000099
         routed, classified = [], []
-        async def find_member(action, params):
+        async def find_member(action, params, timeout=None):
             self.assertEqual(action, 'get_group_member_info')
             self.assertEqual(params, {'group_id':200000002, 'user_id':member_id})
             return {'group_id':200000002, 'user_id':member_id, 'card':'甲同学'}
