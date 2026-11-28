@@ -36,7 +36,7 @@ def replace_names(blocks, records):
 
 
 def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False,
-                  requested_count=None, history_gap=False):
+                  requested_count=None, history_gap=False, history_missing=0):
     scope = f'（最近 {requested_count} 条消息）' if requested_count is not None else ''
     title = '🎯 群聊日常分析报告' + scope + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
     blocks = [title, stats_block(stats)]
@@ -46,7 +46,9 @@ def report_blocks(start, end, stats, text, records, statistics=False, name_index
         else:
             blocks.append(f'⚠️ 请求最近 {requested_count} 条消息，可读取的历史只有 {stats["total"]} 条。本报告依据这部分记录。')
     if history_gap:
-        blocks.append('⚠️ QQ 历史中有缺号。本报告使用最近可读取的消息，可能跳过无法获取的记录。')
+        missing = max(0, int(history_missing or 0))
+        detail = f' {missing} 条' if missing else '部分'
+        blocks.append(f'ℹ️ QQ 历史中有{detail}无法读取的记录（可能是空漫游、已删除或已撤回），已跳过；本报告基于最近可读取的 {stats["total"]} 条消息。')
     blocks.extend(replace_topic_references(parse_summary_format(text)['blocks'], name_index if name_index is not None else build_name_index(records=records)))
     return blocks
 
@@ -255,7 +257,8 @@ class SummaryService:
                     update('format', '正在核对昵称和排版')
                     await deadline.wait(resolve_summary_names(text, name_index, self.onebot, group))
                 blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index,
-                                       partial=partial, requested_count=requested_count, history_gap=history_gap)
+                                       partial=partial, requested_count=requested_count, history_gap=history_gap,
+                                       history_missing=history.get('missing', 0) if count_request is not None else 0)
                 if dry_run:
                     label = '部分历史预览' if partial else '预览'
                     update('preview', f'{label}生成完成，未向群聊发送。', 'success',

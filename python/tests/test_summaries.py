@@ -210,7 +210,8 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.progress.get(100)['status'], 'success')
         blocks = [node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages']]
         self.assertIn('消息总数: 2', blocks[1])
-        self.assertIn('QQ 历史中有缺号', blocks[2])
+        self.assertIn('3 条无法读取的记录', blocks[2])
+        self.assertIn('已跳过', blocks[2])
 
     async def test_confirmed_count_shortfall_is_labeled(self):
         async def latest_count(*args, **kwargs):
