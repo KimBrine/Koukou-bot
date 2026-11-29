@@ -106,11 +106,11 @@ class ReplyContextTests(unittest.TestCase):
         self.assertFalse(wants_event_recall("你说的是什么"))
         self.assertFalse(wants_event_recall("你们昨天在吵什么", question_mode=True))
 
-    def test_referential_event_requires_context_not_latest_default(self):
+    def test_referential_event_prioritizes_latest_but_keeps_ambiguity(self):
         prompt = evidence_prompt({'records': [
             {'id': 'latest', 'time': 2000000, 'name': '哆啦B梦', 'text': '[小程序] 具身学生产业对大智能认知调研'},
         ]}, '哆啦B梦说的是什么事', '最近48小时')
-        self.assertIn('不要把“最近一条”当成默认答案', prompt)
+        self.assertIn('优先解释该成员最近一条发言', prompt)
         self.assertIn('无法确认是否指那件事', prompt)
         self.assertIn('补充时间或关键词', prompt)
 
