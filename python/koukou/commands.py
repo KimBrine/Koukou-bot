@@ -46,8 +46,8 @@ HELP_NOTES = {
     "request-poke": "让机器人拍一拍指定成员",
     "music": "点歌并发送音乐名片",
     "request-sticker": "让机器人发一张表情包",
-    "id-check": "核对群名片与登记信息",
-    "id-check-kick": "按核对结果移出成员",
+    "id-check": "核对群名片；仅限配置群的操作员/管理员",
+    "id-check-kick": "按核对结果移出成员；仅限配置群的操作员/管理员",
     "send-file": "发送服务器上的文件",
     "send-link": "发送链接卡片",
 }
@@ -268,8 +268,18 @@ class CommandRegistry:
 
     def help(self, event):
         group = bool(event.get('group_id'))
-        items = [item for item in [*self.all(), *self.custom()]
-                 if item.get('enabled') is not False and self.allowed(item, event)]
+        group_id = int(event.get('group_id') or 0)
+        configured_id_check = group and group_id in self.config.ids('ID_CHECK_GROUPS')
+        items = []
+        for item in [*self.all(), *self.custom()]:
+            # id-check 的实际权限由 ID_CHECK_GROUPS + 操作员/管理员决定，
+            # 不受 ID_CHECK_ENABLED 这个自动检查总开关影响。
+            special_id_check = configured_id_check and item.get('id') in {'id-check', 'id-check-kick'}
+            if not self.allowed({**item, 'enabled': True} if special_id_check else item, event):
+                continue
+            if item.get('enabled') is False and not special_id_check:
+                continue
+            items.append(item)
         grouped = {title: [] for title, _ in HELP_SECTIONS}
         grouped['更多'] = []
         for item in items:
@@ -280,6 +290,8 @@ class CommandRegistry:
             badge = ''
             if item.get('adminOnly'):
                 badge += '（管理员）'
+            if item.get('id') in {'id-check', 'id-check-kick'}:
+                badge += '（操作员/管理员）'
             if item.get('scope') == 'private':
                 badge += '（私聊）'
             elif item.get('scope') == 'group' and group:

@@ -55,6 +55,14 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('（管理员）', self.output[-1])
         self.assertNotIn('/发文件', self.output[-1])
 
+    async def test_help_keeps_id_check_commands_for_configured_group(self):
+        self.config.values.update(ID_CHECK_GROUPS='200000002', ID_CHECK_ENABLED='0', ID_CHECK_KICK_ENABLED='0')
+        group_help = self.registry.help(self.event())
+        self.assertIn('/id_check', group_help)
+        self.assertIn('/id_check_kick', group_help)
+        self.assertIn('（操作员/管理员）', group_help)
+        self.assertNotIn('/id_check', self.registry.help(self.event(private=True)))
+
     async def test_default_permissions_stay_admin_only_and_scope_applies(self):
         event = self.event('/hello', id=31, private=True)
         event["user_id"] = 200000099
