@@ -27,6 +27,30 @@ BUILTINS = [
     ("send-link", "发送链接卡片", "/发链接 群/私聊 号码 网址 [标题]", "none"),
 ]
 MANAGEMENT = {"owner-mute", "self-mute", "whole-mute", "self-recall"}
+HELP_SECTIONS = [
+    ("常用", {"help", "question", "summary", "clear-memory"}),
+    ("群管理", set(MANAGEMENT)),
+    ("群内互动", {"poke", "request-poke", "music", "request-sticker"}),
+    ("核对与发送", {"id-check", "id-check-kick", "send-file", "send-link"}),
+]
+HELP_NOTES = {
+    "help": "查看当前会话可用的指令",
+    "question": "认真解题；可引用图片一起提问",
+    "summary": "手动生成群总结，可指定天数",
+    "clear-memory": "清除本群或本会话的记忆，可加“全部”",
+    "owner-mute": "管理员禁言/解禁指定成员",
+    "self-mute": "自助禁言，仅影响自己",
+    "whole-mute": "开启/关闭全员禁言",
+    "self-recall": "引用一条消息后让机器人撤回",
+    "poke": "拍一拍机器人头像获得回应",
+    "request-poke": "让机器人拍一拍指定成员",
+    "music": "点歌并发送音乐名片",
+    "request-sticker": "让机器人发一张表情包",
+    "id-check": "核对群名片与登记信息",
+    "id-check-kick": "按核对结果移出成员",
+    "send-file": "发送服务器上的文件",
+    "send-link": "发送链接卡片",
+}
 
 
 def normalize(name):
@@ -243,13 +267,32 @@ class CommandRegistry:
         return next(value for value in self.plugin_entries() if value["id"] == item["id"])
 
     def help(self, event):
-        items = [item for item in [*self.all(), *self.custom()] if self.allowed(item, event)]
-        entries = []
-        for index, item in enumerate(items, 1):
+        group = bool(event.get('group_id'))
+        items = [item for item in [*self.all(), *self.custom()]
+                 if item.get('enabled') is not False and self.allowed(item, event)]
+        grouped = {title: [] for title, _ in HELP_SECTIONS}
+        grouped['更多'] = []
+        for item in items:
+            section = next((title for title, ids in HELP_SECTIONS if item.get('id') in ids), '更多')
             trigger = item['trigger']
-            if item.get('id') == 'summary' and event.get('group_id'):
-                trigger += '\n   @机器人 /sumup [消息数]'
-            entries.append(f"{index}. {trigger}\n   {item['name']}")
-        if not official(self.config) and event.get('group_id') and int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
-            entries.append(f"{len(entries)+1}. @机器人 总结一下某位群员的人格 / MBTI\n   根据近三天发言做娱乐猜测，群员圣经按四个字母点评")
-        return "📋 当前会话的指令\n\n" + "\n\n".join(entries) + "\n\n群聊请@机器人；调用权限与寂静时段规则仍然生效。"
+            if item.get('id') == 'summary' and group:
+                trigger += '\n   /sumup [消息数] — 按指定条数总结'
+            badge = ''
+            if item.get('adminOnly'):
+                badge += '（管理员）'
+            if item.get('scope') == 'private':
+                badge += '（私聊）'
+            elif item.get('scope') == 'group' and group:
+                badge += '（群聊）'
+            note = HELP_NOTES.get(item.get('id')) or item.get('name') or ''
+            grouped[section].append(f"• {trigger}{badge}\n   {note}")
+        if not official(self.config) and group and int(event['group_id']) in self.config.ids('WHITELIST_GROUPS'):
+            grouped['群内互动'].append(
+                '• @机器人 总结一下某位群员的人格 / MBTI\n'
+                '   根据近三天发言做娱乐猜测，群员圣经按四个字母点评')
+        blocks = [f"【{title}】\n" + '\n\n'.join(entries)
+                  for title, entries in grouped.items() if entries]
+        if not blocks:
+            return '当前会话没有可用指令。'
+        return ("📋 当前会话可用指令\n\n" + '\n\n'.join(blocks) +
+                "\n\n群聊请先 @机器人；带「管理员」的指令需要管理员权限；静默时段和概率触发规则仍然生效。")

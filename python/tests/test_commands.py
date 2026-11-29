@@ -51,6 +51,9 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/hello [参数]', self.output[-1])
         self.assertNotIn('/py', self.output[-1])
         self.assertIn('/Q', self.output[-1])
+        self.assertIn('【常用】', self.output[-1])
+        self.assertIn('（管理员）', self.output[-1])
+        self.assertNotIn('/发文件', self.output[-1])
 
     async def test_default_permissions_stay_admin_only_and_scope_applies(self):
         event = self.event('/hello', id=31, private=True)
