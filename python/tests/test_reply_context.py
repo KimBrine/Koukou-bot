@@ -101,6 +101,9 @@ class ReplyContextTests(unittest.TestCase):
         self.assertFalse(wants_event_recall("/群总结 2"))
         self.assertTrue(wants_event_recall("你们昨天在吵什么"))
         self.assertTrue(wants_event_recall("怎么回事", has_quote=True))
+        self.assertTrue(wants_event_recall("哆啦B梦说的是什么事"))
+        self.assertTrue(wants_event_recall("B梦说的是什么"))
+        self.assertFalse(wants_event_recall("你说的是什么"))
         self.assertFalse(wants_event_recall("你们昨天在吵什么", question_mode=True))
 
 class ReplyShapeTests(unittest.TestCase):
