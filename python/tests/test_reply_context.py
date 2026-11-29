@@ -5,7 +5,7 @@ from koukou.context import (build_chat_prompt, build_reply_focus, conversation_r
                             current_message_hint, focus_model_history, model_history, snapshot_history,
                             strip_internal_reply_metadata)
 from koukou.rate_limit import RateLimiter
-from koukou.event_recall import choose_evidence, wants_event_recall
+from koukou.event_recall import evidence_prompt, wants_event_recall
 from koukou.reply_shape import (backlog_length, content_length, decoration_hint, ensure_decoration,
     has_decoration, limit_decoration_lines, measure_text, pick_decoration_kind, plan_reply,
     shape_hint, shape_reply, strip_decoration, timing_suffix)
@@ -106,19 +106,13 @@ class ReplyContextTests(unittest.TestCase):
         self.assertFalse(wants_event_recall("你说的是什么"))
         self.assertFalse(wants_event_recall("你们昨天在吵什么", question_mode=True))
 
-    def test_referential_event_uses_latest_target_statement_only(self):
-        anchor = 2000000
-        records = [
-            {'id': 'old', 'time': anchor-50000, 'userId': '2', 'name': '哆啦B梦', 'text': '更早的旧事'},
-            {'id': 'ctx', 'time': anchor-200, 'userId': '3', 'name': '哆啦A梦', 'text': '我的三观炸裂了'},
-            {'id': 'latest', 'time': anchor-100, 'userId': '2', 'name': '哆啦B梦',
-             'text': '[小程序] 具身学生产业对大智能认知调研'},
-            {'id': 'ask', 'time': anchor-10, 'userId': '4', 'name': '哆啦K梦', 'text': '哆啦B梦说的是什么事'},
-        ]
-        result = choose_evidence(records, '哆啦B梦说的是什么事', anchor=anchor)
-        texts = [item['text'] for item in result['records']]
-        self.assertIn('[小程序] 具身学生产业对大智能认知调研', texts)
-        self.assertNotIn('更早的旧事', texts)
+    def test_referential_event_requires_context_not_latest_default(self):
+        prompt = evidence_prompt({'records': [
+            {'id': 'latest', 'time': 2000000, 'name': '哆啦B梦', 'text': '[小程序] 具身学生产业对大智能认知调研'},
+        ]}, '哆啦B梦说的是什么事', '最近48小时')
+        self.assertIn('不要把“最近一条”当成默认答案', prompt)
+        self.assertIn('无法确认是否指那件事', prompt)
+        self.assertIn('补充时间或关键词', prompt)
 
 class ReplyShapeTests(unittest.TestCase):
     def test_complete_over_budget_paragraph_is_not_truncated(self):
