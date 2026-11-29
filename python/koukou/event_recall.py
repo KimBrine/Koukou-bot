@@ -173,6 +173,16 @@ def choose_evidence(records, query, *, anchor=None):
     records = [r for r in records if 0 < r['time'] < anchor]
     if not records:
         return {'records': [], 'matched': 0, 'terms': []}
+    referent = _referent(query)
+    if referent:
+        target = referent.casefold()
+        target_times = [r['time'] for r in records
+                        if target in (r['name'] + ' ' + r['text']).casefold()]
+        if target_times:
+            # “某人说的是什么事”没点名主题时，只解释他最近一次发言所在的
+            # 事件；向前保留最小上下文，避免把更早的旧事一起带进来。
+            latest = max(target_times)
+            records = [r for r in records if r['time'] >= latest - 6*3600]
     terms = query_terms(query, records)
     scored = _seed_scores(records, terms)
     selected, matched = set(), 0
@@ -236,6 +246,8 @@ def evidence_prompt(evidence, query, label, *, complete=False, archive_days=0):
             '不要写“某人改成/是某人做的”，只陈述可见消息并说明看不出是谁改的。'
             '因果关系必须由记录直接说明，不能从先后顺序推断动机或责任。'
             '如果目标最近有多件不同的事、而问题没有给出主题，先说明可能指哪一件，不要硬选一件当成确定答案。'
+            '如果问题只说了“某人说的是什么事”而没有点名主题，默认解释该成员最近一次发言所指向的事；'
+            '只向前追溯能构成这件事的最小上下文，不要翻更早的旧事或把别人做的事算到他头上。'
             '不需要解释检索、翻页或内部实现，也不要输出“证据块”等工程词汇。\n'
             '口吻上延续当前人格，少量自然地使用人格惯用的 awa、QAQ、🍥或其他颜文字，'
             '在你的归纳和收束处偶尔点一下即可，不要每句都卖萌；严肃或证据不足的内容不要硬装可爱。'
