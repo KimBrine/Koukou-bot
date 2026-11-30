@@ -72,6 +72,14 @@ class MusicBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('未确认', self.output[-1])
         self.assertEqual(len(self.memory.get('p200000011')), 1)
 
+    async def test_snowluma_music_uses_single_text_link(self):
+        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
+        await self.bot.handle(self.event('点歌 123', private=True))
+        self.assertEqual(len(self.output), 1)
+        self.assertIsInstance(self.output[0], str)
+        self.assertIn('《歌曲》—歌手', self.output[0])
+        self.assertIn('https://music.163.com/song?id=123', self.output[0])
+
     async def test_policy_change_while_searching_stops_send(self):
         async def search(request):
             self.bot.commands.save_builtin({'id': 'music', 'enabled': False})

@@ -883,6 +883,16 @@ class Bot:
             if not song:
                 await self.send(event, '没有找到准确的歌曲，请检查歌曲ID、歌名和歌手。', revision)
                 return
+            # SnowLuma 下 QQ 客户端常把音乐名片渲染成“发送者版本过低”，
+            # 改为单条文本链接，避免不可展示卡片和额外一句人格化回复。
+            if str(self.config.get('ONEBOT_IMPLEMENTATION', '')).strip().lower() == 'snowluma':
+                url = song.get('url') or (f"https://music.163.com/song?id={song['id']}"
+                                           if song.get('platform') != 'qq'
+                                           else f"https://y.qq.com/n/ryqq/songDetail/{song.get('mid') or song['id']}")
+                answer = f"《{song['name']}》—{song['artist']}\n{url}"
+                if active() and await self.send(event, answer, revision) and self.memory:
+                    self.memory.push(chat_key(event), 'assistant', answer)
+                return
             receipts = await self.media.deliver(event, {'music': {'type': song['platform'], 'id': song['id']}}, current=active)
             if not receipts:
                 await self.send(event, '音乐名片的发送回执未确认，请先在QQ核对；不会自动重发。', revision)
