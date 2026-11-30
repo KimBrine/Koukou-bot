@@ -1,6 +1,7 @@
 """Native ordinary-chat pipeline; additional command families remain parity-gated."""
 import asyncio
 from collections import deque
+from pathlib import Path
 import random
 import re
 import time
@@ -904,8 +905,26 @@ class Bot:
                 await self.send(event, '没有找到准确的歌曲，请检查歌曲ID、歌名和歌手。', revision)
                 return
             # SnowLuma 下 QQ 客户端常把音乐名片渲染成“发送者版本过低”，
-            # 改为单条文本链接，避免不可展示卡片和额外一句人格化回复。
+            # 改为发送本地生成的歌曲信息图；失败才退回单条文本链接。
             if str(self.config.get('ONEBOT_IMPLEMENTATION', '')).strip().lower() == 'snowluma':
+                card = None
+                try:
+                    from .music_card import render_song_card
+                    card = await render_song_card(song, self.config.data_dir / 'music-cards')
+                except Exception:
+                    card = None
+                if card and active():
+                    try:
+                        receipts = await self.media.deliver(event, {'images': [str(card)]}, current=active)
+                    except Exception:
+                        receipts = []
+                    finally:
+                        try:
+                            Path(card).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    if receipts:
+                        return
                 url = song.get('url') or (f"https://music.163.com/song?id={song['id']}"
                                            if song.get('platform') != 'qq'
                                            else f"https://y.qq.com/n/ryqq/songDetail/{song.get('mid') or song['id']}")

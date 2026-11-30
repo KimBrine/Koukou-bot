@@ -15,6 +15,24 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         async def wrong_id(url, body=None): return {'songs': [{'id': 3, 'name': '错误歌曲', 'artists': []}]}
         self.assertIsNone(await search_song(parse_music_request('点歌 123'), wrong_id))
 
+    async def test_netease_cloudsearch_is_preferred_with_metadata(self):
+        calls = []
+        async def search(url, body=None):
+            calls.append(url)
+            if 'music.163.com' in url:
+                return {'result': {'songs': [{
+                    'id': 33516239, 'name': '少女A',
+                    'artists': [{'name': '椎名もた'}, {'name': '鏡音リン'}],
+                    'album': {'name': '生きる', 'picUrl': 'http://p2.music.126.net/cover.jpg'},
+                    'duration': 221500,
+                }]}}
+            return {'data': {'song': {'list': [{'songid': 1, 'songname': '少女A', 'singer': [{'name': 'QQ歌手'}]}]}}}
+        song = await search_song(parse_music_request('点歌 少女A'), search)
+        self.assertEqual((song['platform'], song['id'], song['album'], song['duration_ms']),
+                         ('163', '33516239', '生きる', 221500))
+        self.assertEqual(song['cover'], 'https://p2.music.126.net/cover.jpg')
+        self.assertIn('music.163.com', calls[0])
+
     async def test_encrypted_163_search_falls_back_to_qq(self):
         async def search(url, body=None):
             if 'music.163.com' in url:
@@ -72,9 +90,28 @@ class MusicBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('未确认', self.output[-1])
         self.assertEqual(len(self.memory.get('p200000011')), 1)
 
-    async def test_snowluma_music_uses_single_text_link(self):
+    async def test_snowluma_music_sends_rendered_card(self):
+        from pathlib import Path
+        from unittest.mock import patch
         self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
-        await self.bot.handle(self.event('点歌 123', private=True))
+        card = Path(self.temp.name) / 'card.jpg'
+        card.write_bytes(b'jpeg')
+        async def render(song, directory):
+            return card
+        with patch('koukou.music_card.render_song_card', new=render):
+            await self.bot.handle(self.event('点歌 123', private=True))
+        self.assertEqual(len(self.output), 1)
+        self.assertIsInstance(self.output[0], list)
+        self.assertEqual(self.output[0][0]['type'], 'image')
+        self.assertFalse(card.exists())
+
+    async def test_snowluma_music_falls_back_to_single_text_link(self):
+        from unittest.mock import patch
+        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
+        async def render(song, directory):
+            return None
+        with patch('koukou.music_card.render_song_card', new=render):
+            await self.bot.handle(self.event('点歌 123', private=True))
         self.assertEqual(len(self.output), 1)
         self.assertIsInstance(self.output[0], str)
         self.assertIn('《歌曲》—歌手', self.output[0])

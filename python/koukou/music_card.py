@@ -1,0 +1,102 @@
+"""Render a NetEase-style song card image without changing the song itself."""
+import asyncio
+import io
+import uuid
+from pathlib import Path
+
+
+async def _cover_bytes(url):
+    if not url:
+        return None
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://music.163.com/'}
+            async with session.get(url, headers=headers) as response:
+                if response.status != 200:
+                    return None
+                data = await response.read()
+                return data if 0 < len(data) <= 6 * 1024 * 1024 else None
+    except Exception:
+        return None
+
+
+def _fit(draw, text, font, width):
+    text = str(text or '')
+    while text and draw.textlength(text, font=font) > width:
+        text = text[:-2] + '…' if len(text) > 2 else ''
+    return text
+
+
+def _cover_image(raw, size):
+    from PIL import Image
+    if raw:
+        try:
+            with Image.open(io.BytesIO(raw)) as source:
+                image = source.convert('RGB')
+                side = min(image.width, image.height)
+                left, top = (image.width - side) // 2, (image.height - side) // 2
+                image = image.crop((left, top, left + side, top + side)).resize((size, size), Image.Resampling.LANCZOS)
+                return image
+        except Exception:
+            pass
+    image = Image.new('RGB', (size, size), '#E8D6B6')
+    from PIL import ImageDraw
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((size * .34, size * .22, size * .66, size * .54), fill='#C69D68')
+    draw.rectangle((size * .46, size * .48, size * .54, size * .77), fill='#C69D68')
+    draw.ellipse((size * .34, size * .68, size * .54, size * .85), fill='#C69D68')
+    return image
+
+
+def compose_song_card(song, cover_raw, directory):
+    """Draw the card synchronously so callers can run it in an executor."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    width, height = 707, 940
+    cover_size = 631
+    card = Image.new('RGB', (width, height), '#FBF1D7')
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=26, outline='#E8C98F', width=3)
+    draw.rounded_rectangle((17, 17, width - 18, height - 18), radius=20, outline='#F0DDAF', width=1)
+
+    cover = _cover_image(cover_raw, cover_size)
+    mask = Image.new('L', (cover_size, cover_size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, cover_size - 1, cover_size - 1), radius=14, fill=255)
+    card.paste(cover, (38, 36), mask)
+    draw.rounded_rectangle((38, 36, 38 + cover_size, 36 + cover_size), radius=14, outline='#FFFFFF', width=4)
+
+    regular = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 25)
+    small = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 20)
+    title_font = ImageFont.truetype(r'C:\Windows\Fonts\msyhbd.ttc', 43)
+    kicker_font = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 25)
+
+    draw.text((40, 684), '来啦！', font=kicker_font, fill='#B15C3D')
+    title = _fit(draw, song.get('name'), title_font, 620)
+    draw.text((40, 716), title, font=title_font, fill='#B34C3C')
+
+    def info_line(y, label, value, color='#342A22'):
+        draw.text((40, y), label, font=small, fill='#A5764C')
+        draw.text((114, y), _fit(draw, value, regular, 548), font=regular, fill=color)
+
+    info_line(785, '歌手', song.get('artist') or '未知')
+    info_line(824, '专辑', song.get('album') or '未知')
+    duration = max(0, int(song.get('duration_ms') or 0)) // 1000
+    info_line(863, '时长', f'{duration // 60}:{duration % 60:02d}')
+    link = str(song.get('url') or '')
+    draw.text((40, 899), '链接：' + _fit(draw, link, small, 615), font=small, fill='#7A5A3A')
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f'music-{uuid.uuid4().hex}.jpg'
+    card.save(path, 'JPEG', quality=92, optimize=True)
+    return path
+
+
+async def render_song_card(song, directory):
+    if not song:
+        return None
+    cover = await _cover_bytes(song.get('cover'))
+    return await asyncio.to_thread(compose_song_card, song, cover, directory)

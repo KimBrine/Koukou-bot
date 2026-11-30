@@ -129,16 +129,34 @@ def song_record(raw, platform):
     if not id.isdecimal() or not name:
         return None
     mid = raw.get('songmid', raw.get('mid', ''))
+    album = raw.get('album') if isinstance(raw.get('album'), dict) else {}
+    if platform == 'qq':
+        album_name = raw.get('albumname') or album.get('name') or ''
+        album_mid = raw.get('albummid') or album.get('mid') or ''
+        cover = ('https://y.qq.com/music/photo_new/T002R300x300M000' + str(album_mid) + '.jpg') if album_mid else ''
+        duration = raw.get('interval') or raw.get('duration') or 0
+        duration_ms = int(duration) * 1000 if raw.get('interval') else int(duration or 0)
+    else:
+        album = raw.get('album') or raw.get('al') or {}
+        album_name = album.get('name') or raw.get('albumname') or ''
+        cover = album.get('picUrl') or raw.get('picUrl') or ''
+        duration_ms = int(raw.get('duration') or raw.get('dt') or 0)
+    if cover.startswith('http://'):
+        cover = 'https://' + cover[7:]
     return {'id': id, 'name': name, 'artist': '/'.join(artists), 'artists': artists, 'platform': platform, 'mid': mid,
+            'album': str(album_name or ''), 'cover': str(cover or ''), 'duration_ms': max(0, duration_ms),
             'url': 'https://y.qq.com/n/ryqq/songDetail/'+str(mid or id) if platform == 'qq' else 'https://music.163.com/song?id='+id}
 
 
 async def _search_title(request, platform, fetch):
     q = quote(' '.join(v for v in [request['title'], request.get('artist')] if v)[:240], safe='')
-    value = await fetch('https://music.163.com/api/search/get/web?s='+q+'&type=1&limit=30' if platform == '163' else 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w='+q)
+    # /api/search/get/web 现在返回加密字符串；cloudsearch/pc 仍返回正常 JSON，优先用它。
+    value = await fetch('https://music.163.com/api/cloudsearch/pc?s='+q+'&type=1&limit=30' if platform == '163' else 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w='+q)
     if not isinstance(value, dict):
         return None
-    rows = value.get('result', {}).get('songs', []) if platform == '163' else value.get('data', {}).get('song', {}).get('list', [])
+    result = value.get('result')
+    rows = result.get('songs', []) if platform == '163' and isinstance(result, dict) else (
+        value.get('data', {}).get('song', {}).get('list', []) if platform == 'qq' else [])
     if not isinstance(rows, list):
         return None
     candidates = []
