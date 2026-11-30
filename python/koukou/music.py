@@ -32,7 +32,8 @@ def parse_music_request(text, quoted_text=''):
     if re.fullmatch(r'(?:我)?(?:想听|要听|听)(?:这个|这首)(?:[，, ]*(?:发给我|放给我))?[。！!~～]?\s*', raw) and quoted_text:
         raw, quoted = str(quoted_text).strip(), True
     explicit = ['qq' if re.search('qq', m[0], re.I) else '163' for m in PLATFORM.finditer(raw)]
-    result = {'platform': explicit[0] if explicit else '163', 'raw': raw, 'title': '', 'artist': '', 'id': '', 'idKind': 'id'}
+    result = {'platform': explicit[0] if explicit else '163', 'platformExplicit': bool(explicit),
+              'raw': raw, 'title': '', 'artist': '', 'id': '', 'idKind': 'id'}
     error = lambda text: {**result, 'error': text}
     if len(set(explicit)) > 1:
         return error('一次请指定一个音乐平台。')
@@ -132,6 +133,25 @@ def song_record(raw, platform):
             'url': 'https://y.qq.com/n/ryqq/songDetail/'+str(mid or id) if platform == 'qq' else 'https://music.163.com/song?id='+id}
 
 
+async def _search_title(request, platform, fetch):
+    q = quote(' '.join(v for v in [request['title'], request.get('artist')] if v)[:240], safe='')
+    value = await fetch('https://music.163.com/api/search/get/web?s='+q+'&type=1&limit=30' if platform == '163' else 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w='+q)
+    if not isinstance(value, dict):
+        return None
+    rows = value.get('result', {}).get('songs', []) if platform == '163' else value.get('data', {}).get('song', {}).get('list', [])
+    if not isinstance(rows, list):
+        return None
+    candidates = []
+    for row in rows:
+        song = song_record(row, platform)
+        if not song or request.get('artist') and not any(norm(a) == norm(request['artist']) for a in song['artists']):
+            continue
+        score = 100 if norm(song['name']) == norm(request['title']) else 70 if norm(re.sub(r'[（(].*?[）)]', '', song['name'])) == norm(request['title']) else 0
+        if score:
+            candidates.append((score, song))
+    return max(candidates, key=lambda pair: pair[0])[1] if candidates else None
+
+
 async def search_song(request, fetch=None):
     if not request or request.get('error') or not (request.get('id') or request.get('title')):
         return None
@@ -141,7 +161,8 @@ async def search_song(request, fetch=None):
         import aiohttp
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
             async def fetch(url, body=None):
-                headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://y.qq.com/' if request['platform'] == 'qq' else 'https://music.163.com/'}
+                headers = {'User-Agent': 'Mozilla/5.0',
+                           'Referer': 'https://y.qq.com/' if 'qq.com' in url else 'https://music.163.com/'}
                 async with session.request('POST' if body is not None else 'GET', url, json=body, headers=headers) as response:
                     response.raise_for_status()
                     data = bytearray()
@@ -157,25 +178,29 @@ async def search_song(request, fetch=None):
             raise ValueError('歌曲ID格式错误')
         if platform == '163':
             value = await fetch('https://music.163.com/api/song/detail/?id='+id+'&ids='+quote('['+id+']', safe=''))
+            if not isinstance(value, dict):
+                return None
             raw = next((v for v in value.get('songs', []) if str(v.get('id')) == id), None)
         else:
             if request.get('idKind') != 'mid' and int(id) > 9007199254740991:
                 raise ValueError('QQ音乐歌曲ID超出有效范围')
             param = {'song_mid': id} if request.get('idKind') == 'mid' else {'song_id': int(id)}
             value = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {'req': {'module': 'music.pf_song_detail_svr', 'method': 'get_song_detail_yqq', 'param': param}})
+            if not isinstance(value, dict):
+                return None
             raw = value.get('req', {}).get('data', {}).get('track_info')
             if raw and str(raw.get('mid') if request.get('idKind') == 'mid' else raw.get('id')) != id:
                 raw = None
         return song_record(raw, platform)
-    q = quote(' '.join(v for v in [request['title'], request.get('artist')] if v)[:240], safe='')
-    value = await fetch('https://music.163.com/api/search/get/web?s='+q+'&type=1&limit=30' if platform == '163' else 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=30&w='+q)
-    rows = value.get('result', {}).get('songs', []) if platform == '163' else value.get('data', {}).get('song', {}).get('list', [])
-    candidates = []
-    for row in rows:
-        song = song_record(row, platform)
-        if not song or request.get('artist') and not any(norm(a) == norm(request['artist']) for a in song['artists']):
-            continue
-        score = 100 if norm(song['name']) == norm(request['title']) else 70 if norm(re.sub(r'[（(].*?[）)]', '', song['name'])) == norm(request['title']) else 0
-        if score:
-            candidates.append((score, song))
-    return max(candidates, key=lambda pair: pair[0])[1] if candidates else None
+    # 网易云的公开搜索接口偶尔会返回加密字符串；默认平台失败时回退 QQ 音乐。
+    platforms = [platform]
+    if platform == '163' and not request.get('platformExplicit'):
+        platforms.append('qq')
+    for candidate in platforms:
+        try:
+            song = await _search_title(request, candidate, fetch)
+        except Exception:
+            song = None
+        if song:
+            return song
+    return None

@@ -15,6 +15,18 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         async def wrong_id(url, body=None): return {'songs': [{'id': 3, 'name': '错误歌曲', 'artists': []}]}
         self.assertIsNone(await search_song(parse_music_request('点歌 123'), wrong_id))
 
+    async def test_encrypted_163_search_falls_back_to_qq(self):
+        async def search(url, body=None):
+            if 'music.163.com' in url:
+                return {'result': 'encrypted-placeholder'}
+            return {'data': {'song': {'list': [
+                {'songid': 743238957, 'songmid': '001nx0l533b1J5', 'songname': '未来人',
+                 'singer': [{'name': 'ZIP发射乐团'}]},
+            ]}}}
+        song = await search_song(parse_music_request('点歌 未来人'), search)
+        self.assertEqual((song['name'], song['artist'], song['platform']),
+                         ('未来人', 'ZIP发射乐团', 'qq'))
+
     async def test_qq_mid_lookup_checks_response_identity(self):
         calls = []
         async def detail(url, body=None):
