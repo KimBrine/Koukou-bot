@@ -121,7 +121,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tf_decision(0, 2), 'F')
         self.assertEqual(tf_decision(1, 1, fallback='F'), 'F')
 
-    async def test_jp_zero_evidence_marks_unknown_letter(self):
+    async def test_weak_axis_falls_back_to_type_hint(self):
         before = 1767283200
         target = [{'id': f't{i}', 'time': before-i, 'userId': '7',
                    'text': f'我最近在尝试不同的表达方式，也会主动接住大家的话题{i}'} for i in range(1, 7)]
@@ -132,14 +132,16 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
                 return 'ENFP，更关注可能性，也比群友更主动表达自己的感受。'
             if prompt.startswith('只判断 JP 一个轴'):
                 return '{"j":0,"p":0}'
+            if prompt.startswith('只判断 TF 一个轴'):
+                return '{"t":0,"f":0}'
             return json.dumps(guess_payload('ENFP'), ensure_ascii=False)
         checker = MemberMbti(None, None, history=SimpleNamespace(),
                              archive=SimpleNamespace(read=lambda *_: target + peers))
         value = await checker.infer(100, '7', before_id='command', before_time=before,
                                     current=lambda: True, model=SimpleNamespace(chat=chat))
-        self.assertIn('ENF?', value)
-        self.assertIn('?（证据不足）', value)
-        self.assertNotIn('我会猜 ENFP', value)
+        self.assertIn('ENFP', value)
+        self.assertNotIn('?（证据不足）', value)
+        self.assertNotIn('ENF?', value)
 
     def test_event_context_keeps_target_and_neighbour_responses(self):
         before = 1767283200

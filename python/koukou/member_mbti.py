@@ -51,14 +51,14 @@ JP_PROMPT = """只判断 JP 一个轴。目标成员发言与群友基线如下�
 再找 P 端证据：明确说“再看/看情况”或推迟决定、临时改变原定安排、同时保留多个方案且不想定死、明确拒绝提前定案、计划多次变动。
 只有目标发言里的证据才计数，群友基线不计。群聊语气随意、话题跳跃、没提计划都不能当作 P 证据。同话题的连续发言只算一条，各端最多数 4 条。
 计数示例（只作格式参考，不是给目标套用）：J 端证据如「我定了周四下午两点碰面」「先把名单整理好再发」；P 端证据如「到时候再看吧」「本来约了明天，临时改到下周」。达不到这种具体程度的只算 0 条。
-只返回 JSON 对象，恰好包含 j 和 p 两个键，分别是 J 端与 P 端的明确证据条数（0～4 的整数），不要返回其他内容。"""
+只返回 JSON 对象，恰好包含 j、p、choice 三个键：j/p 分别是 J/P 端明确证据条数（0～4 的整数），choice 是 "J"、"P" 或 "?"。即使两端计数都是 0，也要结合具体事件片段给一个暂定 choice，不要机械默认 P；只有完全看不出时才用 "?"。不要返回其他内容。"""
 
 TF_PROMPT = """只判断 TF 一个轴。目标成员发言、具体话题/事件片段和群友基线如下。
 先找 T 端证据：明确依据一致标准、规则、逻辑后果、成本收益、可验证证据做选择或反驳；不是单纯讨论技术或纠错。
 再找 F 端证据：明确以个人价值、关系、他人感受、和谐或照顾为决策理由，或为维护关系改变立场；不是单纯有礼貌、安慰或情绪词。
 群友基线不计入目标证据，群聊里的礼貌、安慰、玩梗、情绪表达不等于 F；讨论技术、纠错、冷静语气不等于 T。
 只有目标发言里能看出明确决策依据或取舍的才算一条；同话题连续发言只算一条，各端最多数 4 条。
-只返回 JSON 对象，恰好包含 t 和 f 两个键，分别是 T 端与 F 端的明确证据条数（0～4 的整数），不要返回其他内容。"""
+只返回 JSON 对象，恰好包含 t、f、choice 三个键：t/f 分别是 T/F 端明确证据条数（0～4 的整数），choice 是 "T"、"F" 或 "?"。即使两端计数都是 0，也要结合具体事件片段给一个暂定 choice，不要机械默认 F；只有完全看不出时才用 "?"。不要返回其他内容。"""
 
 
 REQUEST_PREFIX = r'(?:(?:请|麻烦|你|能不能|能|可以|帮我|帮忙|给我|来|替我)\s*)*'
@@ -356,7 +356,7 @@ def read_guess(raw, evidence=(), *, with_evidence=False):
     return kind, reason, quotes
 
 
-def read_jp(raw):
+def _axis_json(raw):
     text = clean_reply(raw)
     fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
     if fenced:
@@ -365,7 +365,18 @@ def read_jp(raw):
         value = json.loads(text)
     except ValueError:
         return None
-    if not isinstance(value, dict) or value.keys() != {'j', 'p'}:
+    return value if isinstance(value, dict) else None
+
+
+def _axis_choice(raw, valid):
+    value = _axis_json(raw)
+    choice = value.get('choice') if value else None
+    return choice if choice in valid else ''
+
+
+def read_jp(raw):
+    value = _axis_json(raw)
+    if not value or set(value) not in ({'j', 'p'}, {'j', 'p', 'choice'}):
         return None
     j, p = value['j'], value['p']
     if type(j) is not int or type(p) is not int or not 0 <= j <= 4 or not 0 <= p <= 4:
@@ -374,15 +385,8 @@ def read_jp(raw):
 
 
 def read_tf(raw):
-    text = clean_reply(raw)
-    fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
-    if fenced:
-        text = fenced[1]
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(value, dict) or value.keys() != {'t', 'f'}:
+    value = _axis_json(raw)
+    if not value or set(value) not in ({'t', 'f'}, {'t', 'f', 'choice'}):
         return None
     t, f = value['t'], value['f']
     if type(t) is not int or type(f) is not int or not 0 <= t <= 4 or not 0 <= f <= 4:
@@ -499,6 +503,7 @@ class MemberMbti:
             if not client:
                 return '当前没有可用的模型，暂时猜不了。'
             kind_hint, reason_hint, jp_found, tf_found = '', '', None, None
+            jp_choice = tf_choice = ''
             if context:
                 target_lines = '\n'.join(f'- {item.text}' for item in evidence[-40:])
                 type_content = f'【目标近期发言】\n{target_lines}\n\n'
@@ -525,7 +530,8 @@ class MemberMbti:
                             counted = read_jp(jp_raw)
                             if counted:
                                 jp_found = counted
-                                decision = jp_decision(*counted, fallback=kind_hint[3])
+                                jp_choice = _axis_choice(jp_raw, {'J', 'P'})
+                                decision = jp_choice if counted == (0, 0) and jp_choice else jp_decision(*counted, fallback=kind_hint[3])
                                 if decision != kind_hint[3]:
                                     self.log.info('MBTI [%s] JP 证据 %s，改为 %s%s', before_id, counted, kind_hint[:3], decision)
                                     kind_hint = kind_hint[:3] + decision
@@ -540,7 +546,8 @@ class MemberMbti:
                             counted_tf = read_tf(tf_raw)
                             if counted_tf:
                                 tf_found = counted_tf
-                                decision = tf_decision(*counted_tf, fallback=kind_hint[2])
+                                tf_choice = _axis_choice(tf_raw, {'T', 'F'})
+                                decision = tf_choice if counted_tf == (0, 0) and tf_choice else tf_decision(*counted_tf, fallback=kind_hint[2])
                                 if decision != kind_hint[2]:
                                     self.log.info('MBTI [%s] TF 证据 %s，改为 %s%s%s', before_id, counted_tf,
                                                   kind_hint[:2], decision, kind_hint[3])
@@ -582,10 +589,6 @@ class MemberMbti:
         guessed = read_guess(raw, evidence, with_evidence=True)
         if not guessed:
             if kind_hint:
-                if jp_found == (0, 0) and len(kind_hint) == 4:
-                    kind_hint = kind_hint[:3] + '?'
-                if tf_found == (0, 0) and len(kind_hint) == 4:
-                    kind_hint = kind_hint[:2] + '?' + kind_hint[3]
                 return f'从群友基线对比看，我会猜 {kind_hint}。{reason_hint}。（娱乐猜测，本轮未生成可引用依据）'
             return '这几天的发言还看不出一致的倾向，先不硬猜。'
         kind, reason, quotes, counts = guessed
@@ -595,14 +598,16 @@ class MemberMbti:
         elif kind_hint:
             reason = reason_hint or reason
         if jp_found == (0, 0) and len(kind) == 4:
-            self.log.info('MBTI [%s] JP 两端均无具体证据，第四位用 ? 表示', before_id)
-            kind = kind[:3] + '?'
+            letter = jp_choice or kind[3]
+            self.log.info('MBTI [%s] JP 无明确计数，回退到第一遍字母 %s', before_id, letter)
+            kind = kind[:3] + letter
             quotes = {letter: item for letter, item in quotes.items() if letter in kind}
             counts = {letter: value for letter, value in counts.items() if letter in kind}
         if tf_found is not None and len(kind) == 4:
             if tf_found == (0, 0):
-                self.log.info('MBTI [%s] TF 两端均无具体证据，第三位用 ? 表示', before_id)
-                kind = kind[:2] + '?' + kind[3]
+                letter = tf_choice or kind[2]
+                self.log.info('MBTI [%s] TF 无明确计数，回退到第一遍字母 %s', before_id, letter)
+                kind = kind[:2] + letter + kind[3]
             else:
                 decision = tf_decision(*tf_found, fallback=kind[2])
                 if decision != kind[2]:
