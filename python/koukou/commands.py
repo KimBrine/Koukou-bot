@@ -249,7 +249,8 @@ class CommandRegistry:
         if int(event["user_id"]) in self.config.ids("ADMIN_USERS"):
             return True
         role = event.get("_member_role") or (event.get("sender") or {}).get("role")
-        return bool(event.get("group_id")) and role in {"owner", "admin"}
+        return (item.get("id") == "summary" and bool(event.get("group_id"))
+                and role in {"owner", "admin"})
 
     def save_plugin(self, payload):
         item = next((item for item in self.plugin_entries() if item["id"] == payload.get("id")), None)

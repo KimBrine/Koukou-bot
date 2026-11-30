@@ -60,6 +60,16 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/群总结 [天数]（机器人管理员/群主/群管理员）', group_help)
         self.assertIn('/sumup [消息数] — 按指定条数总结（机器人管理员/群主/群管理员）', group_help)
 
+    async def test_group_admin_does_not_unlock_other_admin_commands(self):
+        event = self.event()
+        event['user_id'] = 200000099
+        event['sender'] = {'role': 'admin'}
+        summary = self.registry.get('summary')
+        self.assertTrue(self.registry.allowed(summary, event))
+        self.assertFalse(self.registry.allowed(self.registry.get('clear-memory'), event))
+        self.assertFalse(self.registry.allowed({'enabled': True, 'scope': 'all', 'groups': [],
+                                                'adminOnly': True, 'id': 'plugin:jm'}, event))
+
     async def test_help_keeps_id_check_commands_for_configured_group(self):
         self.config.values.update(ID_CHECK_GROUPS='200000002', ID_CHECK_ENABLED='0', ID_CHECK_KICK_ENABLED='0')
         group_help = self.registry.help(self.event())
