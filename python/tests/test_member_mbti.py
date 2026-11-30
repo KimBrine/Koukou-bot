@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, request_target, read_guess, read_type, read_jp, jp_decision, semantic_target
+from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, event_context, request_target, read_guess, read_type, read_jp, jp_decision, semantic_target
 from koukou.models import ModelQueueTimeout
 
 
@@ -135,6 +135,18 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('ENF?', value)
         self.assertIn('?（J/P 证据不足）', value)
         self.assertNotIn('我会猜 ENFP', value)
+
+    def test_event_context_keeps_target_and_neighbour_responses(self):
+        before = 1767283200
+        rows = [
+            {'id': 'a', 'time': before-30, 'userId': '8', 'name': '甲', 'text': '这个方案具体怎么安排？'},
+            {'id': 'b', 'time': before-20, 'userId': '7', 'name': '目标', 'text': '我先把时间定下来，再整理名单。'},
+            {'id': 'c', 'time': before-10, 'userId': '9', 'name': '乙', 'text': '那就按你说的推进。'},
+        ]
+        text = event_context(rows, '7', before-100, before, 'command')
+        self.assertIn('目标：我先把时间定下来', text)
+        self.assertIn('群友：这个方案具体怎么安排', text)
+        self.assertIn('群友：那就按你说的推进', text)
 
     async def test_semantic_intent_only_accepts_targets_copied_from_request(self):
         request = '帮我看看 [@110011] 的性格更靠近十六型里的哪一类'

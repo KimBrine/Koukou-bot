@@ -42,6 +42,7 @@ quotes 是数组，最多四项。每项恰好包含 letter、index、comment。
 TYPE_PROMPT = """你是群聊人格观察者。根据目标成员最近的发言，并参考附带的群友基线，做一次娱乐向 MBTI 猜测。
 群友基线只用于比较本群的交流风格，不是目标本人的证据，不能把群友的行为套到目标身上。
 先独立判断 EI、SN、TF、JP 四组相反倾向，不要因为群聊活跃、爱接话、礼貌、情绪表达或具体细节就默认 E/S/F，也不要把某个常见群聊类型当作默认答案。注意目标和群友相比有什么不同。
+如果附带“具体话题/事件片段”，要结合目标在事件中的参与方式（争论、协作、计划、安慰、收尾等）判断，不要只凭零散单句或玩梗语气。
 JP 轴先找计划、日程、截止时间、定案、整理、排期、秩序维护等 J 端证据；只有找到明确“刻意保留选项、因新信息主动改变安排、拒绝提前定案”的 P 端证据才给 P；两端都没有任何具体证据时选 J 而不是 P；有证据时选证据更多的一边。
 只返回一行：四字母，一句不超过85字的整体观察。不要 JSON、不要引用原话、名字或隐私。"""
 
@@ -180,6 +181,65 @@ def evidence_rows(rows, user, start, end, before_id):
     for item in sorted(eligible.values(), key=lambda item: (item.sent_at, item.text)):
         unique.setdefault(item.text.casefold(), item)
     return list(unique.values())
+
+
+def event_context(rows, user, start, end, before_id, *, windows=10, radius=2):
+    """Anonymized topic/event windows around the target's messages."""
+    records, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identifier = str(row.get('id') or '')
+        if not identifier or identifier == str(before_id):
+            continue
+        uid = str(row.get('userId') or '')
+        try:
+            at = float(row['time'])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not uid or not start <= at < end or not isinstance(row.get('text'), str):
+            continue
+        original = row['text'].strip()
+        if not clean_reply(original):
+            continue
+        text = re.sub(r'\[(?:图[片]|语音|视频|合并聊天记录|表情[^\]]*|@\d+)\]', ' ', original)
+        text = CONTACT.sub(' ', redact(text))
+        text = re.sub(r'\s+', ' ', text).strip()
+        if (len(re.findall(r'[^\W\d_]', text)) < 3 or re.search(r'mbti|十六型|人格|性格', text, re.I)):
+            continue
+        key = (uid, text.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append((at, uid, text[:180]))
+    records.sort(key=lambda item: item[0])
+    target_indices = [i for i, (_, uid, text) in enumerate(records)
+                      if uid == str(user) and len(text) >= 4]
+    if not target_indices:
+        return ''
+    if len(target_indices) > windows:
+        target_indices = [target_indices[i*(len(target_indices)-1)//(windows-1)]
+                          for i in range(windows)]
+    blocks, used, total = [], set(), 0
+    for index in target_indices:
+        low, high = max(0, index-radius), min(len(records), index+radius+1)
+        key = (low, high)
+        if key in used:
+            continue
+        lines = []
+        for at, uid, text in records[low:high]:
+            role = '目标' if uid == str(user) else '群友'
+            stamp = datetime.fromtimestamp(at, CHINA).strftime('%H:%M')
+            lines.append(f'[{stamp}] {role}：{text}')
+        if not any(uid != str(user) for _, uid, _ in records[low:high]):
+            continue
+        block = '\n'.join(lines)
+        if total + len(block) > 2600:
+            break
+        used.add(key)
+        blocks.append(block)
+        total += len(block)
+    return '\n\n'.join(blocks)
 
 
 def peer_context(rows, user, start, end, before_id, *, peers=3, per_peer=12):
@@ -395,6 +455,7 @@ class MemberMbti:
         samples = [{'index': index, 'text': item.text, 'quote': bool(item.quote)}
                    for index, item in enumerate(evidence, 1)]
         context = peer_context(pool, user, start, end, before_id)
+        events = event_context(pool, user, start, end, before_id)
 
         def timing(stage, elapsed, attempt):
             self.log.info('MBTI [%s] %s用时 %.2f 秒（请求序号 %d）',
@@ -408,20 +469,25 @@ class MemberMbti:
             kind_hint, reason_hint, jp_found = '', '', None
             if context:
                 target_lines = '\n'.join(f'- {item.text}' for item in evidence[-40:])
+                type_content = f'【目标近期发言】\n{target_lines}\n\n'
+                if events:
+                    type_content += f'【具体话题/事件片段（目标=该群员，群友=其他人）】\n{events}\n\n'
+                if context:
+                    type_content += f'【群友基线，仅用于对比本群交流风格】\n{context}'
                 try:
                     type_raw = await client.chat(
                         TYPE_PROMPT,
-                        [{'role': 'user', 'content': f'【目标近期发言】\n{target_lines}\n\n【群友基线，仅用于对比本群交流风格】\n{context}'}],
+                        [{'role': 'user', 'content': type_content}],
                         temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
                         reasoning_effort='high', timing=timing)
                     parsed_type = read_type(type_raw)
                     if parsed_type:
                         kind_hint, reason_hint = parsed_type
-                        self.log.info('MBTI [%s] 群友基线初判 %s', before_id, kind_hint)
+                        self.log.info('MBTI [%s] 群友/事件基线初判 %s', before_id, kind_hint)
                         try:
                             jp_raw = await client.chat(
                                 JP_PROMPT,
-                                [{'role': 'user', 'content': f'【目标近期发言】\n{target_lines}\n\n【群友基线，仅用于对比本群交流风格】\n{context}'}],
+                                [{'role': 'user', 'content': type_content}],
                                 temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
                                 reasoning_effort='high', timing=timing)
                             counted = read_jp(jp_raw)
