@@ -20,7 +20,7 @@ THREE_DAYS = 72 * 3600
 HISTORY_TIMEOUT = 12
 MODEL_QUEUE_TIMEOUT = 15
 DIMENSION_NAMES = {'I': '内向', 'E': '外向', 'S': '感觉', 'N': '直觉',
-                   'T': '思考', 'F': '情感', 'J': '判断', 'P': '知觉', '?': 'J/P 证据不足'}
+                   'T': '思考', 'F': '情感', 'J': '判断', 'P': '知觉', '?': '证据不足'}
 AXES = ('EI', 'SN', 'TF', 'JP')
 NOT_ENOUGH = '最近三天能核对的有效发言太少，猜不准。'
 HISTORY_UNAVAILABLE = '暂时没能读到足够的群历史来判断，等会儿再试吧。'
@@ -52,6 +52,13 @@ JP_PROMPT = """只判断 JP 一个轴。目标成员发言与群友基线如下�
 只有目标发言里的证据才计数，群友基线不计。群聊语气随意、话题跳跃、没提计划都不能当作 P 证据。同话题的连续发言只算一条，各端最多数 4 条。
 计数示例（只作格式参考，不是给目标套用）：J 端证据如「我定了周四下午两点碰面」「先把名单整理好再发」；P 端证据如「到时候再看吧」「本来约了明天，临时改到下周」。达不到这种具体程度的只算 0 条。
 只返回 JSON 对象，恰好包含 j 和 p 两个键，分别是 J 端与 P 端的明确证据条数（0～4 的整数），不要返回其他内容。"""
+
+TF_PROMPT = """只判断 TF 一个轴。目标成员发言、具体话题/事件片段和群友基线如下。
+先找 T 端证据：明确依据一致标准、规则、逻辑后果、成本收益、可验证证据做选择或反驳；不是单纯讨论技术或纠错。
+再找 F 端证据：明确以个人价值、关系、他人感受、和谐或照顾为决策理由，或为维护关系改变立场；不是单纯有礼貌、安慰或情绪词。
+群友基线不计入目标证据，群聊里的礼貌、安慰、玩梗、情绪表达不等于 F；讨论技术、纠错、冷静语气不等于 T。
+只有目标发言里能看出明确决策依据或取舍的才算一条；同话题连续发言只算一条，各端最多数 4 条。
+只返回 JSON 对象，恰好包含 t 和 f 两个键，分别是 T 端与 F 端的明确证据条数（0～4 的整数），不要返回其他内容。"""
 
 
 REQUEST_PREFIX = r'(?:(?:请|麻烦|你|能不能|能|可以|帮我|帮忙|给我|来|替我)\s*)*'
@@ -366,6 +373,31 @@ def read_jp(raw):
     return j, p
 
 
+def read_tf(raw):
+    text = clean_reply(raw)
+    fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.I | re.S)
+    if fenced:
+        text = fenced[1]
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.keys() != {'t', 'f'}:
+        return None
+    t, f = value['t'], value['f']
+    if type(t) is not int or type(f) is not int or not 0 <= t <= 4 or not 0 <= f <= 4:
+        return None
+    return t, f
+
+
+def tf_decision(t, f, fallback='F'):
+    if t > f:
+        return 'T'
+    if f > t:
+        return 'F'
+    return fallback
+
+
 def jp_decision(j, p, fallback='J'):
     """Pick the JP letter from two-sided counts; ties keep the fallback."""
     if j > p:
@@ -466,7 +498,7 @@ class MemberMbti:
             client = snapshot() if snapshot else model
             if not client:
                 return '当前没有可用的模型，暂时猜不了。'
-            kind_hint, reason_hint, jp_found = '', '', None
+            kind_hint, reason_hint, jp_found, tf_found = '', '', None, None
             if context:
                 target_lines = '\n'.join(f'- {item.text}' for item in evidence[-40:])
                 type_content = f'【目标近期发言】\n{target_lines}\n\n'
@@ -497,6 +529,22 @@ class MemberMbti:
                                 if decision != kind_hint[3]:
                                     self.log.info('MBTI [%s] JP 证据 %s，改为 %s%s', before_id, counted, kind_hint[:3], decision)
                                     kind_hint = kind_hint[:3] + decision
+                        except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
+                            pass
+                        try:
+                            tf_raw = await client.chat(
+                                TF_PROMPT,
+                                [{'role': 'user', 'content': type_content}],
+                                temperature=.2, unlimited=True, queue_timeout=MODEL_QUEUE_TIMEOUT,
+                                reasoning_effort='high', timing=timing)
+                            counted_tf = read_tf(tf_raw)
+                            if counted_tf:
+                                tf_found = counted_tf
+                                decision = tf_decision(*counted_tf, fallback=kind_hint[2])
+                                if decision != kind_hint[2]:
+                                    self.log.info('MBTI [%s] TF 证据 %s，改为 %s%s%s', before_id, counted_tf,
+                                                  kind_hint[:2], decision, kind_hint[3])
+                                    kind_hint = kind_hint[:2] + decision + kind_hint[3]
                         except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
                             pass
                 except (ModelQueueTimeout, TimeoutError, ModelError, ClientError, OSError, ValueError):
@@ -536,6 +584,8 @@ class MemberMbti:
             if kind_hint:
                 if jp_found == (0, 0) and len(kind_hint) == 4:
                     kind_hint = kind_hint[:3] + '?'
+                if tf_found == (0, 0) and len(kind_hint) == 4:
+                    kind_hint = kind_hint[:2] + '?' + kind_hint[3]
                 return f'从群友基线对比看，我会猜 {kind_hint}。{reason_hint}。（娱乐猜测，本轮未生成可引用依据）'
             return '这几天的发言还看不出一致的倾向，先不硬猜。'
         kind, reason, quotes, counts = guessed
@@ -547,6 +597,17 @@ class MemberMbti:
         if jp_found == (0, 0) and len(kind) == 4:
             self.log.info('MBTI [%s] JP 两端均无具体证据，第四位用 ? 表示', before_id)
             kind = kind[:3] + '?'
+            quotes = {letter: item for letter, item in quotes.items() if letter in kind}
+            counts = {letter: value for letter, value in counts.items() if letter in kind}
+        if tf_found is not None and len(kind) == 4:
+            if tf_found == (0, 0):
+                self.log.info('MBTI [%s] TF 两端均无具体证据，第三位用 ? 表示', before_id)
+                kind = kind[:2] + '?' + kind[3]
+            else:
+                decision = tf_decision(*tf_found, fallback=kind[2])
+                if decision != kind[2]:
+                    self.log.info('MBTI [%s] TF 证据 %s，最终改为 %s', before_id, tf_found, decision)
+                    kind = kind[:2] + decision + kind[3]
             quotes = {letter: item for letter, item in quotes.items() if letter in kind}
             counts = {letter: value for letter, value in counts.items() if letter in kind}
         self.log.info('MBTI [%s] 维度结果 %s', before_id, kind)

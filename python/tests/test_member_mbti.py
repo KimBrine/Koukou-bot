@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, event_context, request_target, read_guess, read_type, read_jp, jp_decision, semantic_target
+from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, event_context, request_target, read_guess, read_type, read_jp, read_tf, jp_decision, tf_decision, semantic_target
 from koukou.models import ModelQueueTimeout
 
 
@@ -100,10 +100,10 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         value = await checker.infer(100, '7', before_id='command', before_time=before,
                                     current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertIn('ENFP', value)
-        self.assertEqual(len(calls), 3)
-        self.assertIn(target[0]['text'], [item['text'] for item in json.loads(calls[2][1][0]['content'])])
-        self.assertIn('群友A', calls[2][1][1]['content'])
-        self.assertNotIn('群友自己的具体聊天内容', json.dumps(calls[2][1][0], ensure_ascii=False))
+        self.assertEqual(len(calls), 4)
+        self.assertIn(target[0]['text'], [item['text'] for item in json.loads(calls[3][1][0]['content'])])
+        self.assertIn('群友A', calls[3][1][1]['content'])
+        self.assertNotIn('群友自己的具体聊天内容', json.dumps(calls[3][1][0], ensure_ascii=False))
         self.assertEqual(read_type('{"type":"ENFP","reason":"更关注群友互动中的可能性"}'),
                          ('ENFP', '更关注群友互动中的可能性'))
         self.assertEqual(read_type('ISTJ，先核对事实再安排下一步')[0], 'ISTJ')
@@ -111,10 +111,15 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_type('I N T P')[0], 'INTP')
         self.assertEqual(read_jp('{"j":2,"p":1}'), (2, 1))
         self.assertIsNone(read_jp('{"j":2}'))
+        self.assertEqual(read_tf('{"t":2,"f":1}'), (2, 1))
+        self.assertIsNone(read_tf('{"t":2}'))
         self.assertEqual(jp_decision(2, 1), 'J')
         self.assertEqual(jp_decision(0, 2), 'P')
         self.assertEqual(jp_decision(1, 1, fallback='P'), 'P')
         self.assertEqual(jp_decision(0, 0, fallback='J'), 'J')
+        self.assertEqual(tf_decision(2, 1), 'T')
+        self.assertEqual(tf_decision(0, 2), 'F')
+        self.assertEqual(tf_decision(1, 1, fallback='F'), 'F')
 
     async def test_jp_zero_evidence_marks_unknown_letter(self):
         before = 1767283200
@@ -133,7 +138,7 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         value = await checker.infer(100, '7', before_id='command', before_time=before,
                                     current=lambda: True, model=SimpleNamespace(chat=chat))
         self.assertIn('ENF?', value)
-        self.assertIn('?（J/P 证据不足）', value)
+        self.assertIn('?（证据不足）', value)
         self.assertNotIn('我会猜 ENFP', value)
 
     def test_event_context_keeps_target_and_neighbour_responses(self):
