@@ -272,12 +272,14 @@ class CommandRegistry:
         configured_id_check = group and group_id in self.config.ids('ID_CHECK_GROUPS')
         items = []
         for item in [*self.all(), *self.custom()]:
-            # id-check 的实际权限由 ID_CHECK_GROUPS + 操作员/管理员决定，
-            # 不受 ID_CHECK_ENABLED 这个自动检查总开关影响。
             special_id_check = configured_id_check and item.get('id') in {'id-check', 'id-check-kick'}
-            if not self.allowed({**item, 'enabled': True} if special_id_check else item, event):
-                continue
             if item.get('enabled') is False and not special_id_check:
+                continue
+            # 帮助页应展示管理员命令并标注权限；实际执行仍由 allowed() 决定。
+            probe = {**item, 'adminOnly': False}
+            if special_id_check:
+                probe['enabled'] = True
+            if not self.allowed(probe, event):
                 continue
             items.append(item)
         grouped = {title: [] for title, _ in HELP_SECTIONS}
