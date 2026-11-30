@@ -244,7 +244,12 @@ class CommandRegistry:
             return False
         if scope == "group" and int(event.get("group_id", 0)) not in {int(g) for g in item.get("groups", [])}:
             return False
-        return not item["adminOnly"] or int(event["user_id"]) in self.config.ids("ADMIN_USERS")
+        if not item["adminOnly"]:
+            return True
+        if int(event["user_id"]) in self.config.ids("ADMIN_USERS"):
+            return True
+        role = event.get("_member_role") or (event.get("sender") or {}).get("role")
+        return bool(event.get("group_id")) and role in {"owner", "admin"}
 
     def save_plugin(self, payload):
         item = next((item for item in self.plugin_entries() if item["id"] == payload.get("id")), None)
@@ -287,10 +292,14 @@ class CommandRegistry:
         for item in items:
             section = next((title for title, ids in HELP_SECTIONS if item.get('id') in ids), '更多')
             trigger = item['trigger']
-            if item.get('id') == 'summary' and group:
-                trigger += '\n   /sumup [消息数] — 按指定条数总结'
+            summary_permission = ''
+            if item.get('id') == 'summary':
+                summary_permission = '（机器人管理员/群主/群管理员）'
+                trigger += summary_permission
+                if group:
+                    trigger += f'\n   /sumup [消息数] — 按指定条数总结{summary_permission}'
             badge = ''
-            if item.get('adminOnly'):
+            if item.get('adminOnly') and item.get('id') != 'summary':
                 badge += '（管理员）'
             if item.get('id') in {'id-check', 'id-check-kick'}:
                 badge += '（操作员/管理员）'
@@ -309,4 +318,4 @@ class CommandRegistry:
         if not blocks:
             return '当前会话没有可用指令。'
         return ("📋 当前会话可用指令\n\n" + '\n\n'.join(blocks) +
-                "\n\n群聊请先 @机器人；带「管理员」的指令需要管理员权限；静默时段和概率触发规则仍然生效。")
+                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；群总结和 /sumup 另允许群主/群管理员；静默时段和概率触发规则仍然生效。")

@@ -47,6 +47,33 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/sumup [消息数]', self.bot.commands.help(self.event()))
         self.assertNotIn('/sumup [消息数]', self.bot.commands.help(self.event(private=True)))
 
+    async def test_group_admin_can_submit_sumup(self):
+        event = self.addressed('/sumup 50')
+        event['user_id'] = 200000099
+        event['sender'] = {'role': 'admin'}
+        await self.bot.handle(event)
+        self.assertEqual(len(self.summary_jobs), 1)
+        self.assertIn('最近 50 条消息', self.output[-1])
+
+    async def test_group_admin_can_submit_full_summary(self):
+        event = self.addressed('/群总结')
+        event['user_id'] = 200000099
+        event['sender'] = {'role': 'owner'}
+        await self.bot.handle(event)
+        self.assertEqual(len(self.summary_jobs), 1)
+        self.assertIn('已提交群总结任务', self.output[-1])
+
+    async def test_group_admin_role_is_fetched_when_event_has_none(self):
+        async def api(action, params):
+            self.assertEqual(action, 'get_group_member_info')
+            self.assertTrue(params.get('no_cache'))
+            return {'role': 'admin'}
+        self.bot.onebot.api = api
+        event = self.addressed('/sumup 50')
+        event['user_id'] = 200000099
+        await self.bot.handle(event)
+        self.assertEqual(len(self.summary_jobs), 1)
+
     async def test_checks_permission_before_parse_and_reports_invalid_count(self):
         unauthorised = self.addressed('/sumup 0')
         unauthorised['user_id'] = 200000099

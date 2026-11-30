@@ -57,8 +57,8 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_lists_admin_commands_with_permission_label(self):
         group_help = self.registry.help(self.event())
-        self.assertIn('/群总结 [天数]', group_help)
-        self.assertIn('（管理员）', group_help)
+        self.assertIn('/群总结 [天数]（机器人管理员/群主/群管理员）', group_help)
+        self.assertIn('/sumup [消息数] — 按指定条数总结（机器人管理员/群主/群管理员）', group_help)
 
     async def test_help_keeps_id_check_commands_for_configured_group(self):
         self.config.values.update(ID_CHECK_GROUPS='200000002', ID_CHECK_ENABLED='0', ID_CHECK_KICK_ENABLED='0')
