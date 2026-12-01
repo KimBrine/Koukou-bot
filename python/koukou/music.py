@@ -48,7 +48,7 @@ def parse_music_request(text, quoted_text=''):
     links = re.findall(r'https?://[^\s<>"《》]+', payload, re.I)
     if links:
         if len(links) != 1:
-            return error('一次请给一个歌曲链接。')
+            return error('一次请给一个歌曲链接。') if intent else None
         try:
             url = urlsplit(re.sub(r'[，。！？）》]+$', '', links[0]))
             host = url.hostname

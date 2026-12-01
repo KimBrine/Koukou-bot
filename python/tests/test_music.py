@@ -60,6 +60,25 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         result = await resolve_music_request('点歌 Never Gonna Give You Up', model=Model())
         self.assertIn('error', result)
 
+    def test_multi_link_without_intent_returns_none(self):
+        self.assertIsNone(parse_music_request('[图片](https://a.example/x.png) | [活动](https://b.example/y)'))
+
+    def test_multi_link_with_intent_returns_error(self):
+        result = parse_music_request('点歌 https://music.163.com/song?id=123 https://music.163.com/song?id=456')
+        self.assertEqual(result['error'], '一次请给一个歌曲链接。')
+
+    def test_single_netease_link_without_intent_parses_song(self):
+        result = parse_music_request('https://music.163.com/#/song?id=33516239')
+        self.assertEqual((result['platform'], result['id']), ('163', '33516239'))
+        self.assertNotIn('error', result)
+
+    def test_single_non_music_link_without_intent_returns_none(self):
+        self.assertIsNone(parse_music_request('https://example.com/article/1'))
+
+    def test_pig_card_markdown_with_two_links_returns_none(self):
+        card = '今日猪猪\n![今日猪猪](https://qqbot.ugcimg.cn/example/pig_card.png)\n[查看我的猪圈](https://web.qun.qq.com/example/pigpen?from=card)'
+        self.assertIsNone(parse_music_request(card))
+
 
 class MusicBotTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
