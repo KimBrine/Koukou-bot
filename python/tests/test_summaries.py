@@ -11,7 +11,7 @@ from koukou.messages import Timeline, parse_message
 from koukou.models import ModelError
 from koukou.summary_basics import SummaryProgress, analyze_text, summary_stats, parse_summary_format, content_profile
 from koukou.summary_history import SummaryHistory, merge_records
-from koukou.summary_quality import generate_checked, inspect_quality
+from koukou.summary_quality import UNVERIFIED_QUOTE, generate_checked, inspect_quality, inspect_quotes
 from koukou.summary_service import SummaryService
 
 
@@ -316,6 +316,189 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         restored = SummaryProgress(self.service.progress.file)
         self.assertEqual(restored.get(100)['status'], 'failed')
         self.assertEqual(restored.get(100)['stage'], 'interrupted')
+
+    def _sample_records(self, count=32):
+        users = [('11', '甲'), ('12', '乙'), ('13', '丙')]
+        base = time.time() - 3600
+        return [
+            {
+                'id': str(i + 1),
+                'time': base + i * 10,
+                'userId': users[i % 3][0],
+                'name': users[i % 3][1],
+                'text': f'第{i + 1}条群内讨论内容，关于演示安排和设备确认',
+            }
+            for i in range(count)
+        ]
+
+    def _sample_report(self, quotes_body):
+        return (
+            '💬 热门话题\n'
+            '1. 演示安排\n'
+            '参与者: 甲、乙、丙\n'
+            '大家在群里逐条确认了演示安排、分工节奏以及需要提前准备的测试设备细节。\n\n'
+            '🏆 群友称号\n'
+            '• 甲 - 统筹官 (INTJ)\n'
+            '发言11条，推进节奏。\n\n'
+            '• 乙 - 落实员 (INTP)\n'
+            '发言11条，跟进设备。\n\n'
+            '• 丙 - 补位员 (ENFP)\n'
+            '发言10条，补充提醒。\n\n'
+            '💬 群圣经\n' + quotes_body
+        )
+
+    async def test_two_verified_quotes_with_large_sample_pass_without_retry_or_omission_note(self):
+        records = self._sample_records(32)
+        quotes = (
+            f'1. "{records[0]["text"]}" —— 甲\n开场定调。\n\n'
+            f'2. "{records[1]["text"]}" —— 乙\n及时接力。'
+        )
+        text = self._sample_report(quotes)
+        kept, rejected = inspect_quotes(parse_summary_format(text)['blocks'], records, False, 3)
+        self.assertEqual((len(kept), rejected), (2, 0))
+        quality = inspect_quality(text, records, summary_stats(records))
+        self.assertEqual(quality['min']['quotes'], 3)
+        self.assertEqual(quality['quoteIssues'], [])
+        self.assertTrue(quality['ok'])
+
+        calls = []
+        class Model:
+            async def chat(self, *args, **kwargs):
+                calls.append(1)
+                return text
+        checked = await generate_checked(Model(), 'prompt', [], records, summary_stats(records), pause=no_pause)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(records[0]['text'], checked)
+        self.assertIn(records[1]['text'], checked)
+        self.assertNotIn('仅展示已核验', checked)
+
+    async def test_quotes_keep_three_to_seven_and_cap_eight_at_seven(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        names = ['甲', '乙', '丙']
+        five_quotes = '\n\n'.join(
+            f'{i + 1}. "{records[i]["text"]}" —— {names[i % 3]}\n点评{i + 1}。'
+            for i in range(5)
+        )
+        five_text = self._sample_report(five_quotes)
+        five_quality = inspect_quality(five_text, records, stats)
+        self.assertEqual(five_quality['quoteIssues'], [])
+        self.assertEqual(len(five_quality['verifiedQuotes']), 5)
+
+        eight_quotes = '\n\n'.join(
+            f'{i + 1}. "{records[i]["text"]}" —— {names[i % 3]}\n点评{i + 1}。'
+            for i in range(8)
+        )
+        eight_text = self._sample_report(eight_quotes)
+        kept, rejected = inspect_quotes(parse_summary_format(eight_text)['blocks'], records, False, 3)
+        self.assertEqual((len(kept), rejected), (7, 0))
+        eight_quality = inspect_quality(eight_text, records, stats)
+        self.assertEqual(eight_quality['quoteIssues'], [])
+        self.assertEqual(eight_quality['rejectedQuotes'], 0)
+        self.assertEqual(len(eight_quality['verifiedQuotes']), 7)
+
+        calls = []
+        class Model:
+            async def chat(self, *args, **kwargs):
+                calls.append(1)
+                return eight_text
+        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
+        self.assertEqual(len(calls), 1)
+        for i in range(7):
+            self.assertIn(records[i]['text'], checked)
+        self.assertNotIn(records[7]['text'], checked)
+        self.assertNotIn('仅展示已核验', checked)
+
+    def test_quote_normalization_punctuation_spaces_fullwidth_and_ellipsis(self):
+        records = [
+            {'id': '1', 'time': 100, 'userId': '11', 'name': '甲', 'text': '今天下班一起去吃火锅吗！？真   的　好香'},
+            {'id': '2', 'time': 101, 'userId': '12', 'name': '乙', 'text': '好呀，我带可乐。'},
+            {'id': '3', 'time': 102, 'userId': '13', 'name': '丙', 'text': '明天下午两点在学校北门集合带好演示设备'},
+        ]
+        blocks = [
+            '💬 群圣经',
+            '1. "今天下班一起去吃火锅吗!\u200b？\u3000真的 好香！" —— 甲',
+            '2. "好呀, 我带可乐!" —— 乙',
+            '3. "明天下午两点……带好演示设备" —— 丙',
+            '4. "明天下午两点...带好演示设备" —— 丙',
+            '5. "明天……演示设备" —— 丙',
+        ]
+        kept, rejected = inspect_quotes(blocks, records, False, 3)
+        self.assertEqual(len(kept), 4)
+        self.assertEqual(rejected, 1)
+        self.assertNotIn('明天……演示设备', '\n'.join(kept))
+
+    def test_quote_author_allows_emoji_and_short_name_without_wrong_attribution(self):
+        records = [
+            {'id': '1', 'time': 100, 'userId': '21', 'name': '星河🍥', 'text': '今晚代码必须一次通过测试'},
+            {'id': '2', 'time': 101, 'userId': '22', 'name': '阿伟（摸鱼中）', 'text': '需求又改了三遍救命'},
+        ]
+        blocks = [
+            '💬 群圣经',
+            '1. "今晚代码必须一次通过测试" —— 星河',
+            '2. "今晚代码必须一次通过测试" —— 星河✨',
+            '3. "需求又改了三遍救命" —— 阿伟',
+            '4. "需求又改了三遍救命" —— 星河',
+        ]
+        kept, rejected = inspect_quotes(blocks, records, False, 3)
+        self.assertEqual(len(kept), 3)
+        self.assertEqual(rejected, 1)
+        self.assertEqual(kept[0], '1. "今晚代码必须一次通过测试" —— 星河')
+        self.assertEqual(kept[1], '2. "今晚代码必须一次通过测试" —— 星河✨')
+        self.assertEqual(kept[2], '3. "需求又改了三遍救命" —— 阿伟')
+
+    async def test_fabricated_quote_rejected_and_triggers_omission_note(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        quotes = (
+            f'1. "{records[0]["text"]}" —— 甲\n第一句。\n\n'
+            f'2. "{records[1]["text"]}" —— 乙\n第二句。\n\n'
+            '3. "这句完全不存在于记录中" —— 甲\n编造句。'
+        )
+        text = self._sample_report(quotes)
+        quality = inspect_quality(text, records, stats)
+        self.assertEqual(quality['rejectedQuotes'], 1)
+        self.assertEqual(len(quality['verifiedQuotes']), 2)
+        self.assertIn(UNVERIFIED_QUOTE, quality['quoteIssues'])
+
+        calls = []
+        class Model:
+            async def chat(self, *args, **kwargs):
+                calls.append(1)
+                return text
+        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
+        self.assertEqual(len(calls), 2)
+        self.assertIn(records[0]['text'], checked)
+        self.assertIn(records[1]['text'], checked)
+        self.assertNotIn('这句完全不存在于记录中', checked)
+        self.assertIn('仅展示已核验的原话，未能核验的条目已省略。', checked)
+
+    async def test_plain_note_block_in_quotes_section_not_counted_as_rejected(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        quotes = (
+            '以下为本期精选原话：\n\n'
+            f'1. "{records[0]["text"]}" —— 甲\n第一句。\n\n'
+            f'2. "{records[1]["text"]}" —— 乙\n第二句。'
+        )
+        text = self._sample_report(quotes)
+        kept, rejected = inspect_quotes(parse_summary_format(text)['blocks'], records, False, 3)
+        self.assertEqual((len(kept), rejected), (2, 0))
+        kept2, rejected2 = inspect_quotes(['💬 群圣经', '普通说明文字不计入拒绝', *kept], records, False, 3)
+        self.assertEqual((len(kept2), rejected2), (2, 0))
+
+        quality = inspect_quality(text, records, stats)
+        self.assertEqual(quality['quoteIssues'], [])
+        self.assertEqual(quality['rejectedQuotes'], 0)
+
+        calls = []
+        class Model:
+            async def chat(self, *args, **kwargs):
+                calls.append(1)
+                return text
+        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn('仅展示已核验', checked)
 
 
 if __name__ == '__main__': unittest.main()

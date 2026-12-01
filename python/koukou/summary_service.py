@@ -61,7 +61,7 @@ def build_prompt(config, days, label, stats, profile, *, persona_name=None, part
              else '今天' if days == 1 else f'最近 {days} 天')
     values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': scope, **stats}
     prompt = re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
-    prompt += '\n\n群圣经中的引文须逐字来自同一条本群发言，使用该条记录的说话人；找不到能核对的引文就少列或省略。'
+    prompt += '\n\n群圣经尽量列 3～7 条，每条逐字引用同一条本群发言并署该条说话人；无法逐字核对的会被程序省略。'
     if persona_name:
         prompt += f'\n\n【人格口吻】以当前人格「{persona_name}」平时的口吻归纳，保持自然简洁。可偶尔在自己的正文和点评中用一处合适的语气词或装饰，严肃内容保持分寸。三个标题、昵称和引号内的原话保持原样。'
     if count_mode:

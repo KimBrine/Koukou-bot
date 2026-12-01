@@ -2,6 +2,7 @@
 from collections import defaultdict
 import asyncio
 import re
+import unicodedata
 from .summary_basics import content_profile, meaningful_text, parse_summary_format, routine_kind, section_heading, topic_policy
 from .forward_records import transient_error
 
@@ -9,17 +10,75 @@ from .forward_records import transient_error
 QUOTE = re.compile(r'^\d+[.、．]\s*["“「『]([\s\S]*?)["”」』]\s*[—－–-]{1,3}[^\S\n]*(\S[^\n]*)')
 QUOTE_START = re.compile(r'^\s*(?:\d+[.、．]\s*|[•●]\s*)?["“「『]', re.M)
 UNVERIFIED_QUOTE = '群圣经原话或说话人未在本群原始记录中核对上'
+MAX_QUOTES = 7
+ZERO_WIDTH = re.compile(r'[\u200b-\u200d\ufeff\ufe0e\ufe0f]')
+ELLIPSIS_SPLIT = re.compile(r'(?:\.{3,}|…{1,2})')
+PUNCT_TRANS = str.maketrans({
+    '。': '.', '、': ',', '“': '"', '”': '"', '「': '"', '」': '"',
+    '『': '"', '』': '"', '‘': "'", '’': "'", '—': '-', '–': '-', '－': '-',
+    '～': '~', '·': '.',
+})
+
+
+def _norm_text(text):
+    value = unicodedata.normalize('NFKC', str(text or ''))
+    value = ZERO_WIDTH.sub('', value)
+    value = re.sub(r'\s+', '', value)
+    return value.translate(PUNCT_TRANS)
+
+
+def _strip_punct(text):
+    return ''.join(ch for ch in text if ch != '~' and not unicodedata.category(ch).startswith('P'))
+
+
+def _quote_matches(quote, record_text):
+    nq, nt = _norm_text(quote), _norm_text(record_text)
+    if not nq or not nt:
+        return False
+    if nq in nt:
+        return True
+    pq, pt = _strip_punct(nq), _strip_punct(nt)
+    if ELLIPSIS_SPLIT.search(quote):
+        raw_parts = [part for part in ELLIPSIS_SPLIT.split(quote) if _norm_text(part)]
+        fragments = [_strip_punct(_norm_text(part)) for part in raw_parts]
+        if not fragments or any(len(frag) < 4 for frag in fragments):
+            return False
+        pos = 0
+        for frag in fragments:
+            found = pt.find(frag, pos)
+            if found < 0:
+                return False
+            pos = found + len(frag)
+        return True
+    return bool(pq and (len(pq) >= 2 or pq == pt) and pq in pt)
+
+
+def _norm_author(name):
+    value = re.sub(r'\s+', '', ZERO_WIDTH.sub('', unicodedata.normalize('NFKC', str(name or '')))).casefold()
+    core = ''.join(ch for ch in value if unicodedata.category(ch)[0] in ('L', 'N'))
+    return core or value
 
 
 def inspect_quotes(blocks, records, forward_only, minimum):
     by_author = defaultdict(list)
+    by_norm_author = defaultdict(list)
+    by_norm_name = defaultdict(list)
     if not forward_only:
         for record in records:
             if routine_kind(record) == 'pig-result' or not meaningful_text(record):
                 continue
             uid = str(record.get('userId') or '').strip()
-            for name in {str(record.get('name') or '').strip(), uid} - {''}:
-                by_author[name].append((uid, record['text'].replace('\r\n', '\n').replace('\r', '\n')))
+            raw_name = str(record.get('name') or '').strip()
+            text = record['text'].replace('\r\n', '\n').replace('\r', '\n')
+            for name in {raw_name, uid} - {''}:
+                by_author[name].append((uid, text))
+                norm = _norm_author(name)
+                if norm:
+                    by_norm_author[norm].append((uid, text))
+            if raw_name:
+                norm_name = _norm_author(raw_name)
+                if norm_name:
+                    by_norm_name[norm_name].append((uid, text))
     kept, rejected, in_quotes = [], 0, False
     for block in blocks:
         first, _, rest = block.partition('\n')
@@ -27,17 +86,37 @@ def inspect_quotes(blocks, records, forward_only, minimum):
         if heading:
             in_quotes = heading == 'quotes'
             block = rest.strip()
+            if in_quotes and block and not QUOTE.match(block):
+                parts = re.split(r'\n[ \t]*\n+', block, maxsplit=1)
+                if len(parts) == 2 and not QUOTE_START.search(parts[0]) and QUOTE.match(parts[1].strip()):
+                    block = parts[1].strip()
         if not in_quotes or not block:
             continue
         match = QUOTE.match(block)
         if match and match[1].strip() and not re.search(r'\[(?:图片|语音|视频|合并聊天记录|例行)[^\]]*\]|〔/?参考〕', match[1]):
-            authors = {uid for uid, text in by_author[match[2].strip()] if uid and match[1] in text}
+            quote_text, raw_author = match[1], match[2].strip()
+            if raw_author in by_author:
+                candidates = by_author[raw_author]
+            else:
+                norm_q = _norm_author(raw_author)
+                if norm_q and norm_q in by_norm_author:
+                    candidates = by_norm_author[norm_q]
+                elif len(norm_q) >= 2:
+                    candidates = [
+                        entry
+                        for norm_name, entries in by_norm_name.items()
+                        if norm_q in norm_name or (len(norm_name) >= 2 and norm_name in norm_q)
+                        for entry in entries
+                    ]
+                else:
+                    candidates = []
+            authors = {uid for uid, text in candidates if uid and _quote_matches(quote_text, text)}
             if len(authors) == 1:
                 kept.append(block)
                 continue
-        if minimum or QUOTE_START.search(block):
+        if QUOTE_START.search(block):
             rejected += 1
-    return kept, rejected
+    return kept[:MAX_QUOTES], rejected
 
 
 def limit_references(text):
@@ -88,7 +167,7 @@ def inspect_quality(text, records, stats, profile=None):
     if parsed['counts']['members'] > 5:
         issues.append('群友称号最多5项')
     quotes, rejected = inspect_quotes(parsed['blocks'], records, profile['forwardOnly'], minimum['quotes'])
-    if len(quotes) < minimum['quotes']:
+    if len(quotes) < minimum['quotes'] and (rejected > 0 or len(quotes) == 0):
         quote_issues.append(f"群圣经已核对 {len(quotes)} 项，应至少 {minimum['quotes']} 项")
     if rejected:
         quote_issues.append(UNVERIFIED_QUOTE)
@@ -136,11 +215,24 @@ def inspect_quality(text, records, stats, profile=None):
     fatal = issues + quote_issues
     return {'ok': not fatal and not suggestions, 'counts': parsed['counts'], 'min': minimum, 'topicPolicy': topics, 'detailPolicy': detail,
             'topicBodies': bodies, 'fatalIssues': fatal, 'issues': fatal+suggestions,
-            'bodyIssues': issues, 'quoteIssues': quote_issues, 'verifiedQuotes': quotes}
+            'bodyIssues': issues, 'quoteIssues': quote_issues, 'verifiedQuotes': quotes, 'rejectedQuotes': rejected}
+
+
+def trim_quotes(text, quality):
+    if quality.get('rejectedQuotes') or quality['counts']['quotes'] <= len(quality['verifiedQuotes']):
+        return text
+    blocks = []
+    for block in parse_summary_format(text)['blocks']:
+        if section_heading(block.partition('\n')[0]) == 'quotes':
+            break
+        blocks.append(block)
+    quotes = [re.sub(r'^\d+[.、．]', f'{index}.', block, count=1)
+              for index, block in enumerate(quality['verifiedQuotes'], 1)]
+    return '\n\n'.join([*blocks, '💬 群圣经', *quotes])
 
 
 def quote_fallback(text, quality):
-    if quality['bodyIssues'] or not quality['quoteIssues']:
+    if quality['bodyIssues'] or not quality['quoteIssues'] or not quality.get('rejectedQuotes'):
         return None
     blocks = []
     for block in parse_summary_format(text)['blocks']:
@@ -172,7 +264,7 @@ async def generate_checked(model, prompt, messages, records, stats, profile=None
     text = limit_references(await request(messages))
     quality = inspect_quality(text, records, stats, profile)
     if quality['ok']:
-        return text
+        return trim_quotes(text, quality)
     accepted, accepted_quality = text, quality
     try:
         guidance = ('。群圣经每条只逐字引用一条本群发言，署名须与该条的说话人一致，无法核验就省略'
@@ -181,7 +273,7 @@ async def generate_checked(model, prompt, messages, records, stats, profile=None
     except Exception as error:
         if re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I):
             if not accepted_quality['fatalIssues']:
-                return accepted
+                return trim_quotes(accepted, accepted_quality)
             fallback = quote_fallback(accepted, accepted_quality) if allow_quote_omissions else None
             if fallback is not None:
                 return fallback
@@ -193,4 +285,4 @@ async def generate_checked(model, prompt, messages, records, stats, profile=None
         if fallback is not None:
             return fallback
         raise ValueError('总结修正后仍不完整：'+'；'.join(quality['fatalIssues']))
-    return text
+    return trim_quotes(text, quality)
