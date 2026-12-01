@@ -168,6 +168,23 @@ def topic_policy(profile):
     return {'meaningful': count, 'sparse': sparse, 'min': minimum, 'target': target, 'max': math.inf if profile.get('unrestricted') else maximum}
 
 
+def quote_policy(profile):
+    count = max(0, profile.get('ordinaryCount', 0))
+    if profile.get('forwardOnly') or not count:
+        return {'meaningful': count, 'min': 0, 'target': 0, 'max': 0}
+    if count < 20:
+        minimum, target, maximum = 1, 1, 2
+    elif count < 200:
+        minimum, target, maximum = 3, 3, 4
+    elif count < 800:
+        minimum, target, maximum = 3, 4, 5
+    elif count < 2000:
+        minimum, target, maximum = 3, 5, 6
+    else:
+        minimum, target, maximum = 3, 6, 7
+    return {'meaningful': count, 'min': minimum, 'target': target, 'max': maximum}
+
+
 class SummaryProgress:
     def __init__(self, file, now=lambda: time.time()*1000):
         self.file, self.now = file, now

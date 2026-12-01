@@ -3,7 +3,7 @@ import math
 import re
 from datetime import datetime
 from .forward_records import CHINA
-from .summary_basics import meaningful_text, routine_kind, topic_policy
+from .summary_basics import meaningful_text, quote_policy, routine_kind, topic_policy
 
 
 def detail_policy(profile):
@@ -15,7 +15,7 @@ def detail_policy(profile):
 
 def format_content_guide(profile):
     total, counts, ordinary = profile['total'], profile['counts'], profile['ordinaryCount']
-    topics, detail = topic_policy(profile), detail_policy(profile)
+    topics, quotes, detail = topic_policy(profile), quote_policy(profile), detail_policy(profile)
     maximum = f"最多{topics['max']}项" if math.isfinite(topics['max']) else '不设固定条数上限'
     lines = [f"完整窗口 {total} 条；可识别的例行交互 {profile['routineCount']} 条；有实际文字内容的普通聊天 {ordinary} 条（均按消息计数，普通聊天剔除了纯图片/表情和上述例行交互）。",
              f"正文详细程度：主要话题约{detail['target']}字，信息丰富可继续展开，这不是上限。消息越多应保留更多起因、具体分歧、互相回应和实际结果，不能只增加条目却把每项压成几句话。材料不足时据实简写，不凑字、不虚构结论。",
@@ -29,6 +29,10 @@ def format_content_guide(profile):
         lines.append(f"本期有效普通文字样本只有 {ordinary} 条（不超过40条），允许按证据写1～2项话题，优先{topics['target']}项；原始图片和固定模板条数不代表可总结的讨论量。")
     else:
         lines.append(f"话题数量要求：完整窗口有效普通文字 {ordinary} 条，热门话题至少{topics['min']}项，优先{topics['target']}项，{maximum}；不能只写两项就结束。"+('本期讨论量较大，五项不是上限；不能把不相关的讨论合并为少数宽泛的大标题。' if topics['target'] > 5 else '')+'先通读整个窗口，在心里列出有证据的独立讨论、重要信息、通知、决定与安排，再归并同一事件并按重要性选取。不同问题有各自的交流、结论或后续时分别成题；同一件事跨时段出现则合并。不能为了数量编造或把同一件事机械拆分。')
+    if quotes['max'] > 0:
+        lines.append(f"群圣经数量要求：本期目标 {quotes['target']} 条，可接受 {quotes['min']}～{quotes['max']} 条，优先 {quotes['target']} 条；每条逐字引用同一条本群发言并署该条说话人，无法逐字核对的会被程序省略。")
+    else:
+        lines.append('本期没有可核验的本群文字发言，群圣经留空并说明。')
     lines.append('时间分布用于帮助通读上下文，不规定话题个数；同一时段可以有多个独立主题，同一主题也可能跨越多个时段，不能将两个活跃时段等同于两个话题。')
     if profile['forwardCount']:
         lines.append(f"合并记录外层 {profile['forwardCount']} 条；只按外层消息计数。内层内容只作低权重参考，不能单列转发热门话题，也不能扩大有效文字样本或参与人数。")

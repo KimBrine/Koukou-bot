@@ -3,7 +3,7 @@ from collections import defaultdict
 import asyncio
 import re
 import unicodedata
-from .summary_basics import content_profile, meaningful_text, parse_summary_format, routine_kind, section_heading, topic_policy
+from .summary_basics import content_profile, meaningful_text, parse_summary_format, quote_policy, routine_kind, section_heading, topic_policy
 from .forward_records import transient_error
 
 
@@ -59,7 +59,7 @@ def _norm_author(name):
     return core or value
 
 
-def inspect_quotes(blocks, records, forward_only, minimum):
+def inspect_quotes(blocks, records, forward_only, minimum, maximum=MAX_QUOTES):
     by_author = defaultdict(list)
     by_norm_author = defaultdict(list)
     by_norm_name = defaultdict(list)
@@ -116,7 +116,7 @@ def inspect_quotes(blocks, records, forward_only, minimum):
                 continue
         if QUOTE_START.search(block):
             rejected += 1
-    return kept[:MAX_QUOTES], rejected
+    return kept[:maximum], rejected
 
 
 def limit_references(text):
@@ -151,11 +151,11 @@ def limit_references(text):
 
 def inspect_quality(text, records, stats, profile=None):
     profile = content_profile(records) if profile is None else profile
-    parsed, topics = parse_summary_format(text), topic_policy(profile)
+    parsed, topics, quotes_policy = parse_summary_format(text), topic_policy(profile), quote_policy(profile)
     n = profile['ordinaryCount']
     target, minimum_body, average = ('300～500', 180, 240) if n >= 2000 else ('260～450', 150, 210) if n >= 800 else ('220～400', 110, 170)
     detail = {'target': target, 'minBody': minimum_body, 'average': average, 'check': not topics['sparse'] and not profile['forwardOnly'] and profile['evidenceChars'] >= topics['target']*300}
-    minimum = {'topics': topics['min'] if n else 0, 'members': min(4, max(1, stats.get('people') or 1)), 'quotes': 0 if profile['forwardOnly'] or not n else 3 if n >= 20 else 1}
+    minimum = {'topics': topics['min'] if n else 0, 'members': min(4, max(1, stats.get('people') or 1)), 'quotes': quotes_policy['min']}
     issues, quote_issues, suggestions, bodies = [], [], [], []
     if parsed['headings'] != ['topics', 'members', 'quotes']:
         issues.append('三个小节必须各出现一次，并按热门话题、群友称号、群圣经的顺序排列')
@@ -166,7 +166,7 @@ def inspect_quality(text, records, stats, profile=None):
         issues.append('热门话题数量超过本期有证据的讨论规模')
     if parsed['counts']['members'] > 5:
         issues.append('群友称号最多5项')
-    quotes, rejected = inspect_quotes(parsed['blocks'], records, profile['forwardOnly'], minimum['quotes'])
+    quotes, rejected = inspect_quotes(parsed['blocks'], records, profile['forwardOnly'], minimum['quotes'], quotes_policy['max'])
     if len(quotes) < minimum['quotes'] and (rejected > 0 or len(quotes) == 0):
         quote_issues.append(f"群圣经已核对 {len(quotes)} 项，应至少 {minimum['quotes']} 项")
     if rejected:
@@ -213,7 +213,7 @@ def inspect_quality(text, records, stats, profile=None):
         if thin > max(1, len(bodies)//4) or sum(bodies)/len(bodies) < average:
             suggestions.append(f'主要话题正文过薄；每项约{target}字，补充有原始记录支持的观点、回应和结果，不编造或凑字')
     fatal = issues + quote_issues
-    return {'ok': not fatal and not suggestions, 'counts': parsed['counts'], 'min': minimum, 'topicPolicy': topics, 'detailPolicy': detail,
+    return {'ok': not fatal and not suggestions, 'counts': parsed['counts'], 'min': minimum, 'topicPolicy': topics, 'quotePolicy': quotes_policy, 'detailPolicy': detail,
             'topicBodies': bodies, 'fatalIssues': fatal, 'issues': fatal+suggestions,
             'bodyIssues': issues, 'quoteIssues': quote_issues, 'verifiedQuotes': quotes, 'rejectedQuotes': rejected}
 

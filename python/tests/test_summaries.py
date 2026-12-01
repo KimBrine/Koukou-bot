@@ -9,10 +9,11 @@ from koukou.config import Config
 from koukou.memory import Memory
 from koukou.messages import Timeline, parse_message
 from koukou.models import ModelError
-from koukou.summary_basics import SummaryProgress, analyze_text, summary_stats, parse_summary_format, content_profile
+from koukou.summary_basics import SummaryProgress, analyze_text, summary_stats, parse_summary_format, content_profile, quote_policy
+from koukou.summary_content import format_content_guide
 from koukou.summary_history import SummaryHistory, merge_records
 from koukou.summary_quality import UNVERIFIED_QUOTE, generate_checked, inspect_quality, inspect_quotes
-from koukou.summary_service import SummaryService
+from koukou.summary_service import SummaryService, build_prompt
 
 
 async def no_pause(seconds): pass
@@ -372,6 +373,23 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(records[1]['text'], checked)
         self.assertNotIn('仅展示已核验', checked)
 
+    def test_quote_policy_tiers(self):
+        cases = [
+            (0, False, (0, 0, 0)),
+            (19, False, (1, 1, 2)),
+            (20, False, (3, 3, 4)),
+            (199, False, (3, 3, 4)),
+            (200, False, (3, 4, 5)),
+            (799, False, (3, 4, 5)),
+            (800, False, (3, 5, 6)),
+            (1999, False, (3, 5, 6)),
+            (2000, False, (3, 6, 7)),
+            (2500, True, (0, 0, 0)),
+        ]
+        for n, forward_only, expected in cases:
+            got = quote_policy({'ordinaryCount': n, 'forwardOnly': forward_only, 'unrestricted': True})
+            self.assertEqual((got['min'], got['target'], got['max']), expected, f'n={n}, forwardOnly={forward_only}')
+
     async def test_quotes_keep_three_to_seven_and_cap_eight_at_seven(self):
         records = self._sample_records(32)
         stats = summary_stats(records)
@@ -382,20 +400,21 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         )
         five_text = self._sample_report(five_quotes)
         five_quality = inspect_quality(five_text, records, stats)
+        self.assertEqual(five_quality['quotePolicy'], {'meaningful': 32, 'min': 3, 'target': 3, 'max': 4})
         self.assertEqual(five_quality['quoteIssues'], [])
-        self.assertEqual(len(five_quality['verifiedQuotes']), 5)
+        self.assertEqual(len(five_quality['verifiedQuotes']), 4)
 
         eight_quotes = '\n\n'.join(
             f'{i + 1}. "{records[i]["text"]}" —— {names[i % 3]}\n点评{i + 1}。'
             for i in range(8)
         )
         eight_text = self._sample_report(eight_quotes)
-        kept, rejected = inspect_quotes(parse_summary_format(eight_text)['blocks'], records, False, 3)
-        self.assertEqual((len(kept), rejected), (7, 0))
+        kept, rejected = inspect_quotes(parse_summary_format(eight_text)['blocks'], records, False, 3, 4)
+        self.assertEqual((len(kept), rejected), (4, 0))
         eight_quality = inspect_quality(eight_text, records, stats)
         self.assertEqual(eight_quality['quoteIssues'], [])
         self.assertEqual(eight_quality['rejectedQuotes'], 0)
-        self.assertEqual(len(eight_quality['verifiedQuotes']), 7)
+        self.assertEqual(len(eight_quality['verifiedQuotes']), 4)
 
         calls = []
         class Model:
@@ -404,10 +423,90 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 return eight_text
         checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
         self.assertEqual(len(calls), 1)
-        for i in range(7):
+        for i in range(4):
             self.assertIn(records[i]['text'], checked)
-        self.assertNotIn(records[7]['text'], checked)
+        for i in range(4, 8):
+            self.assertNotIn(records[i]['text'], checked)
         self.assertNotIn('仅展示已核验', checked)
+
+        large_records = self._sample_records(2000)
+        large_stats = summary_stats(large_records)
+        topic_body = '大家在群里围绕当前议题展开了充分讨论并依次核对了实施方案、排期节点、验证方式以及责任分工细节。' * 7
+        large_topics = '\n\n'.join(
+            f'{i + 1}. 议题{i + 1}\n参与者: 甲、乙、丙\n{topic_body}'
+            for i in range(6)
+        )
+        large_quotes = '\n\n'.join(
+            f'{i + 1}. "{large_records[i]["text"]}" —— {names[i % 3]}\n点评{i + 1}。'
+            for i in range(8)
+        )
+        large_text = (
+            f'💬 热门话题\n{large_topics}\n\n'
+            '🏆 群友称号\n• 甲 - 统筹官 (INTJ)\n发言667条，推进节奏。\n\n'
+            '• 乙 - 落实员 (INTP)\n发言667条，跟进设备。\n\n'
+            '• 丙 - 补位员 (ENFP)\n发言666条，补充提醒。\n\n'
+            f'💬 群圣经\n{large_quotes}'
+        )
+        large_quality = inspect_quality(large_text, large_records, large_stats)
+        self.assertEqual(large_quality['quotePolicy'], {'meaningful': 2000, 'min': 3, 'target': 6, 'max': 7})
+        self.assertEqual(large_quality['quoteIssues'], [])
+        self.assertEqual(large_quality['rejectedQuotes'], 0)
+        self.assertEqual(len(large_quality['verifiedQuotes']), 7)
+        self.assertTrue(large_quality['ok'])
+
+        large_calls = []
+        class LargeModel:
+            async def chat(self, *args, **kwargs):
+                large_calls.append(1)
+                return large_text
+        large_checked = await generate_checked(LargeModel(), 'prompt', [], large_records, large_stats, pause=no_pause)
+        self.assertEqual(len(large_calls), 1)
+        for i in range(7):
+            self.assertIn(large_records[i]['text'], large_checked)
+        self.assertNotIn(large_records[7]['text'], large_checked)
+        self.assertNotIn('仅展示已核验', large_checked)
+
+    async def test_quote_cap_respects_tier(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        names = ['甲', '乙', '丙']
+        six_quotes = '\n\n'.join(
+            f'{i + 1}. "{records[i]["text"]}" —— {names[i % 3]}\n点评{i + 1}。'
+            for i in range(6)
+        )
+        text = self._sample_report(six_quotes)
+        quality = inspect_quality(text, records, stats)
+        self.assertEqual(len(quality['verifiedQuotes']), 4)
+        self.assertEqual(quality['quoteIssues'], [])
+        self.assertEqual(quality['rejectedQuotes'], 0)
+
+        class Model:
+            async def chat(self, *args, **kwargs):
+                return text
+        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
+        for i in range(4):
+            self.assertIn(records[i]['text'], checked)
+        for i in range(4, 6):
+            self.assertNotIn(records[i]['text'], checked)
+        self.assertNotIn('仅展示已核验', checked)
+
+    def test_content_guide_and_prompt_include_tiered_quote_guidance(self):
+        records_300 = self._sample_records(300)
+        stats_300 = summary_stats(records_300)
+        profile_300 = content_profile(records_300)
+        guide_300 = format_content_guide(profile_300)
+        self.assertIn('目标 4 条', guide_300)
+        self.assertIn('3～5 条', guide_300)
+        prompt_300 = build_prompt(self.config, 1, '2026-12-01', stats_300, profile_300)
+        self.assertIn('目标 4 条', prompt_300)
+        self.assertIn('3～5 条', prompt_300)
+        self.assertNotIn('尽量列 3～7 条', prompt_300)
+
+        forward_records = [{'id': '1', 'time': 100, 'userId': '11', 'name': '甲', 'text': '转发分享', 'forwards': [{'id': 'f1'}]}]
+        forward_profile = content_profile(forward_records)
+        self.assertTrue(forward_profile['forwardOnly'])
+        forward_guide = format_content_guide(forward_profile)
+        self.assertIn('群圣经留空', forward_guide)
 
     def test_quote_normalization_punctuation_spaces_fullwidth_and_ellipsis(self):
         records = [
