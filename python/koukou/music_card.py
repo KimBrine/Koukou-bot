@@ -1,8 +1,38 @@
 """Render a NetEase-style song card image without changing the song itself."""
 import asyncio
 import io
+import os
 import uuid
 from pathlib import Path
+
+# Windows ships Microsoft YaHei; Debian/Ubuntu need a CJK font package.
+# KOUKOU_FONT / KOUKOU_FONT_BOLD override the probe for other installations.
+FONT_CANDIDATES = {
+    False: (
+        r'C:\Windows\Fonts\msyh.ttc',
+        '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+        '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
+        '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
+        '/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf',
+    ),
+    True: (
+        r'C:\Windows\Fonts\msyhbd.ttc',
+        '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',
+        '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
+        '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
+        '/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Bold.otf',
+    ),
+}
+
+
+def _font_file(bold=False):
+    """Return the first existing CJK font; never assume the host OS."""
+    override = os.environ.get('KOUKOU_FONT_BOLD' if bold else 'KOUKOU_FONT')
+    candidates = ([override] if override else []) + list(FONT_CANDIDATES[bold])
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
 
 
 async def _cover_bytes(url):
@@ -68,10 +98,14 @@ def compose_song_card(song, cover_raw, directory):
     card.paste(cover, (38, 36), mask)
     draw.rounded_rectangle((38, 36, 38 + cover_size, 36 + cover_size), radius=14, outline='#FFFFFF', width=4)
 
-    regular = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 25)
-    small = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 20)
-    title_font = ImageFont.truetype(r'C:\Windows\Fonts\msyhbd.ttc', 43)
-    kicker_font = ImageFont.truetype(r'C:\Windows\Fonts\msyh.ttc', 25)
+    regular_file = _font_file()
+    bold_file = _font_file(bold=True)
+    if regular_file is None or bold_file is None:
+        return None
+    regular = ImageFont.truetype(regular_file, 25)
+    small = ImageFont.truetype(regular_file, 20)
+    title_font = ImageFont.truetype(bold_file, 43)
+    kicker_font = ImageFont.truetype(regular_file, 25)
 
     draw.text((40, 684), '来啦！', font=kicker_font, fill='#B15C3D')
     title = _fit(draw, song.get('name'), title_font, 620)
