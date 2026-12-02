@@ -241,7 +241,8 @@ class SummaryService:
                             transcript += '\n\n'+references['text']
                         update('model', f"已读取 {len(source_records)} 条消息，正在生成和检查总结正文")
                         text = await deadline.wait(generate_checked(self.model, prompt, [{'role':'user','content':transcript}],
-                            records, stats, profile, pause=self.pause, allow_quote_omissions=not partial))
+                            records, stats, profile, pause=self.pause, allow_quote_omissions=not partial,
+                            note_omissions=self.config.enabled('SUMMARY_QUOTE_NOTE', False)))
                     except Exception as error:
                         if partial and isinstance(error, ValueError) and str(error).startswith('总结修正后仍不完整：'):
                             degraded = True

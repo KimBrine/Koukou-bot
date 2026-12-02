@@ -279,6 +279,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('原话' in issue for issue in quality['fatalIssues']))
 
     async def test_complete_report_keeps_only_verified_quotes_after_failed_repair(self):
+        self.config.values['SUMMARY_QUOTE_NOTE'] = '1'
         before_quotes, valid = self.text.split('💬 群圣经\n')
         self.text = (before_quotes + '💬 群圣经\n'
                      '1. "我会带上演示设备" —— 甲\n错误署名。\n\n'
@@ -305,12 +306,12 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 self.text = text
             async def chat(self, *args, **kwargs):
                 return self.text
-        checked = await generate_checked(Model(self.text), 'prompt', [], self.records, stats, pause=no_pause)
+        checked = await generate_checked(Model(self.text), 'prompt', [], self.records, stats, pause=no_pause, note_omissions=True)
         self.assertIn('本次选出的引文未通过核验', checked)
         self.assertNotIn('虚构引文', checked)
         incomplete = self.text.replace('🏆 群友称号', '没有群友称号')
         with self.assertRaisesRegex(ValueError, '总结修正后仍不完整'):
-            await generate_checked(Model(incomplete), 'prompt', [], self.records, stats, pause=no_pause)
+            await generate_checked(Model(incomplete), 'prompt', [], self.records, stats, pause=no_pause, note_omissions=True)
 
     async def test_interrupted_progress_is_explicit_on_restart(self):
         job = self.service.progress.start(100)
@@ -565,7 +566,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             async def chat(self, *args, **kwargs):
                 calls.append(1)
                 return text
-        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
+        checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause, note_omissions=True)
         self.assertEqual(len(calls), 2)
         self.assertIn(records[0]['text'], checked)
         self.assertIn(records[1]['text'], checked)
@@ -598,6 +599,115 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         checked = await generate_checked(Model(), 'prompt', [], records, stats, pause=no_pause)
         self.assertEqual(len(calls), 1)
         self.assertNotIn('仅展示已核验', checked)
+
+    async def test_rejected_quote_silently_omitted_by_default(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        partial_text = self._sample_report(
+            f'1. "{records[0]["text"]}" —— 甲\n第一句。\n\n'
+            '2. "这句完全不存在于记录中" —— 甲\n编造句。'
+        )
+        all_rejected_text = self._sample_report('1. "这句完全不存在于记录中" —— 甲\n编造句。')
+        class Model:
+            def __init__(self, output):
+                self.output = output
+            async def chat(self, *args, **kwargs):
+                return self.output
+        checked = await generate_checked(Model(partial_text), 'prompt', [], records, stats, pause=no_pause)
+        self.assertIn(records[0]['text'], checked)
+        self.assertNotIn('这句完全不存在于记录中', checked)
+        self.assertNotIn('仅展示已核验', checked)
+        self.assertNotIn('本次选出的引文未通过核验', checked)
+
+        checked_none = await generate_checked(Model(all_rejected_text), 'prompt', [], records, stats, pause=no_pause)
+        self.assertNotIn('这句完全不存在于记录中', checked_none)
+        self.assertNotIn('仅展示已核验', checked_none)
+        self.assertNotIn('本次选出的引文未通过核验', checked_none)
+
+        before_quotes, valid = self.text.split('💬 群圣经\n')
+        self.text = before_quotes + '💬 群圣经\n1. "虚构引文" —— 甲\n编造。\n\n' + valid.replace('1.', '2.', 1)
+        self.service.trigger([100])
+        await self.service.wait()
+        report = '\n'.join(node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages'])
+        self.assertIn('1. "明天测试记得准备演示" —— 甲', report)
+        self.assertNotIn('虚构引文', report)
+        self.assertNotIn('未能核验的条目已省略', report)
+        self.assertNotIn('仅展示已核验', report)
+
+    async def test_note_omissions_true_restores_omission_note(self):
+        records = self._sample_records(32)
+        stats = summary_stats(records)
+        partial_text = self._sample_report(
+            f'1. "{records[0]["text"]}" —— 甲\n第一句。\n\n'
+            '2. "这句完全不存在于记录中" —— 甲\n编造句。'
+        )
+        all_rejected_text = self._sample_report('1. "这句完全不存在于记录中" —— 甲\n编造句。')
+        class Model:
+            def __init__(self, output):
+                self.output = output
+            async def chat(self, *args, **kwargs):
+                return self.output
+        checked = await generate_checked(Model(partial_text), 'prompt', [], records, stats, pause=no_pause, note_omissions=True)
+        self.assertIn('仅展示已核验的原话，未能核验的条目已省略。', checked)
+
+        checked_none = await generate_checked(Model(all_rejected_text), 'prompt', [], records, stats, pause=no_pause, note_omissions=True)
+        self.assertIn('本次选出的引文未通过核验，已省略。', checked_none)
+
+        self.config.values['SUMMARY_QUOTE_NOTE'] = 'true'
+        before_quotes, valid = self.text.split('💬 群圣经\n')
+        self.text = before_quotes + '💬 群圣经\n1. "虚构引文" —— 甲\n编造。\n\n' + valid.replace('1.', '2.', 1)
+        self.service.trigger([100])
+        await self.service.wait()
+        report = '\n'.join(node['data']['content'][0]['data']['text'] for node in self.sent[0][1]['messages'])
+        self.assertIn('仅展示已核验的原话，未能核验的条目已省略。', report)
+
+    def test_quote_matching_ignores_media_placeholders_and_markdown_links(self):
+        records = [
+            {'id': '1', 'time': 100, 'userId': '11', 'name': '甲', 'text': '今晚发布准备好了 [表情:doge] [图片] [语音]'},
+            {'id': '2', 'time': 101, 'userId': '12', 'name': '乙', 'text': '先看下这个文档吧'},
+            {'id': '3', 'time': 102, 'userId': '13', 'name': '丙', 'text': '细节在 [项目文档](https://example.com/doc) 里写清楚了'},
+            {'id': '4', 'time': 103, 'userId': '14', 'name': '丁', 'text': '[图片] 记得提前测试一下'},
+        ]
+        blocks = [
+            '💬 群圣经',
+            '1. "今晚发布准备好了" —— 甲\n原记录带占位符。',
+            '2. "先看下这个文档吧 [表情:微笑] [图片]" —— 乙\n引文带占位符。',
+            '3. "细节在 [项目文档](https://example.com/doc) 里写清楚了" —— 丙\n包含链接语法。',
+            '4. "记得提前测试一下 [链接](https://example.com/x)" —— 丁\n引文带链接。',
+            '5. "细节在里写清楚了" —— 丙\n跳过记录中的链接也匹配。',
+            '6. "[图片]" —— 丁\n纯图片占位符不通过。',
+            '7. "[合并聊天记录]" —— 甲\n禁止占位符不通过。',
+        ]
+        kept, rejected = inspect_quotes(blocks, records, False, 1, 7)
+        self.assertEqual((len(kept), rejected), (5, 2))
+        self.assertIn('[表情:微笑] [图片]', kept[1])
+        self.assertIn('[项目文档](https://example.com/doc)', kept[2])
+        self.assertIn('[链接](https://example.com/x)', kept[3])
+
+    def test_rejected_quotes_logged_as_warnings(self):
+        long_quote = '甲' * 120 + '乙' * 120
+        records = [{'id': '1', 'time': 100, 'userId': '11', 'name': '甲', 'text': '今天正常讨论项目安排'}]
+        blocks = [
+            '💬 群圣经',
+            f'1. "{long_quote}" —— 甲',
+            '2. "今天正常讨论项目安排" —— 不存在的人',
+            '3. "[合并聊天记录]" —— 甲',
+            '4. "[图片]" —— 甲',
+            '5. "缺少说话人的引文"',
+        ]
+        with self.assertLogs('koukou.summary.quotes', level='WARNING') as captured:
+            kept, rejected = inspect_quotes(blocks, records, False, 1, 7)
+        self.assertEqual((len(kept), rejected), (0, 5))
+        self.assertEqual(len(captured.output), 5)
+        self.assertIn('未匹配到原话', captured.output[0])
+        self.assertIn('署名：甲', captured.output[0])
+        self.assertIn('甲' * 120 + '乙' * 80, captured.output[0])
+        self.assertNotIn('乙' * 81, captured.output[0])
+        self.assertIn('署名未知', captured.output[1])
+        self.assertIn('署名：不存在的人', captured.output[1])
+        self.assertIn('含占位符', captured.output[2])
+        self.assertIn('含占位符', captured.output[3])
+        self.assertIn('格式不匹配', captured.output[4])
 
 
 if __name__ == '__main__': unittest.main()

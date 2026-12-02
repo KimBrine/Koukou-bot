@@ -1,12 +1,14 @@
 """Evidence-aware report inspection; one repair, never fabricate to satisfy a quota."""
 from collections import defaultdict
 import asyncio
+import logging
 import re
 import unicodedata
 from .summary_basics import content_profile, meaningful_text, parse_summary_format, quote_policy, routine_kind, section_heading, topic_policy
 from .forward_records import transient_error
 
 
+logger = logging.getLogger('koukou.summary.quotes')
 QUOTE = re.compile(r'^\d+[.、．]\s*["“「『]([\s\S]*?)["”」』]\s*[—－–-]{1,3}[^\S\n]*(\S[^\n]*)')
 QUOTE_START = re.compile(r'^\s*(?:\d+[.、．]\s*|[•●]\s*)?["“「『]', re.M)
 UNVERIFIED_QUOTE = '群圣经原话或说话人未在本群原始记录中核对上'
@@ -18,6 +20,10 @@ PUNCT_TRANS = str.maketrans({
     '『': '"', '』': '"', '‘': "'", '’': "'", '—': '-', '–': '-', '－': '-',
     '～': '~', '·': '.',
 })
+FORBIDDEN_PLACEHOLDER = re.compile(r'\[(?:合并聊天记录|例行)[^\]]*\]|〔/?参考〕')
+MARKDOWN_IMAGE = re.compile(r'!\[[^\]]*\]\([^)\n]+\)')
+MARKDOWN_LINK = re.compile(r'\[([^\]]*)\]\((?:https?://|mqqapi://|ftp://|www\.|/)[^)\n]*\)', re.I)
+MEDIA_PLACEHOLDER = re.compile(r'\[(?:表情|动画表情|图片|语音|视频)(?:\s*[:：][^\]]*)?\]')
 
 
 def _norm_text(text):
@@ -31,7 +37,15 @@ def _strip_punct(text):
     return ''.join(ch for ch in text if ch != '~' and not unicodedata.category(ch).startswith('P'))
 
 
-def _quote_matches(quote, record_text):
+def _clean_quote_text(text, *, keep_link_text=False):
+    value = str(text or '')
+    value = MARKDOWN_IMAGE.sub('', value)
+    value = MARKDOWN_LINK.sub(r'\1' if keep_link_text else '', value)
+    value = MEDIA_PLACEHOLDER.sub('', value)
+    return value
+
+
+def _quote_matches_clean(quote, record_text):
     nq, nt = _norm_text(quote), _norm_text(record_text)
     if not nq or not nt:
         return False
@@ -51,6 +65,17 @@ def _quote_matches(quote, record_text):
             pos = found + len(frag)
         return True
     return bool(pq and (len(pq) >= 2 or pq == pt) and pq in pt)
+
+
+def _quote_matches(quote, record_text):
+    if _quote_matches_clean(_clean_quote_text(quote), _clean_quote_text(record_text)):
+        return True
+    if MARKDOWN_LINK.search(str(quote or '')) or MARKDOWN_LINK.search(str(record_text or '')):
+        return _quote_matches_clean(
+            _clean_quote_text(quote, keep_link_text=True),
+            _clean_quote_text(record_text, keep_link_text=True),
+        )
+    return False
 
 
 def _norm_author(name):
@@ -93,29 +118,44 @@ def inspect_quotes(blocks, records, forward_only, minimum, maximum=MAX_QUOTES):
         if not in_quotes or not block:
             continue
         match = QUOTE.match(block)
-        if match and match[1].strip() and not re.search(r'\[(?:图片|语音|视频|合并聊天记录|例行)[^\]]*\]|〔/?参考〕', match[1]):
+        reason, quote_text, raw_author = '格式不匹配', '', ''
+        if match and match[1].strip():
             quote_text, raw_author = match[1], match[2].strip()
-            if raw_author in by_author:
-                candidates = by_author[raw_author]
+            if FORBIDDEN_PLACEHOLDER.search(quote_text) or not _norm_text(_clean_quote_text(quote_text, keep_link_text=True)):
+                reason = '含占位符'
             else:
-                norm_q = _norm_author(raw_author)
-                if norm_q and norm_q in by_norm_author:
-                    candidates = by_norm_author[norm_q]
-                elif len(norm_q) >= 2:
-                    candidates = [
-                        entry
-                        for norm_name, entries in by_norm_name.items()
-                        if norm_q in norm_name or (len(norm_name) >= 2 and norm_name in norm_q)
-                        for entry in entries
-                    ]
+                if raw_author in by_author:
+                    candidates = by_author[raw_author]
                 else:
-                    candidates = []
-            authors = {uid for uid, text in candidates if uid and _quote_matches(quote_text, text)}
-            if len(authors) == 1:
-                kept.append(block)
-                continue
+                    norm_q = _norm_author(raw_author)
+                    if norm_q and norm_q in by_norm_author:
+                        candidates = by_norm_author[norm_q]
+                    elif len(norm_q) >= 2:
+                        candidates = [
+                            entry
+                            for norm_name, entries in by_norm_name.items()
+                            if norm_q in norm_name or (len(norm_name) >= 2 and norm_name in norm_q)
+                            for entry in entries
+                        ]
+                    else:
+                        candidates = []
+                if not candidates:
+                    reason = '署名未知'
+                else:
+                    authors = {uid for uid, text in candidates if uid and _quote_matches(quote_text, text)}
+                    if len(authors) == 1:
+                        kept.append(block)
+                        continue
+                    reason = '署名未知' if len(authors) > 1 else '未匹配到原话'
         if QUOTE_START.search(block):
             rejected += 1
+            snippet = re.sub(r'\s+', ' ', (quote_text if quote_text.strip() else block).strip())[:200]
+            logger.warning(
+                '群圣经引文未通过核验（原因：%s｜署名：%s｜引文：%s）',
+                reason,
+                raw_author or '无',
+                snippet,
+            )
     return kept[:maximum], rejected
 
 
@@ -231,7 +271,7 @@ def trim_quotes(text, quality):
     return '\n\n'.join([*blocks, '💬 群圣经', *quotes])
 
 
-def quote_fallback(text, quality):
+def quote_fallback(text, quality, notify=False):
     if quality['bodyIssues'] or not quality['quoteIssues'] or not quality.get('rejectedQuotes'):
         return None
     blocks = []
@@ -241,13 +281,15 @@ def quote_fallback(text, quality):
         blocks.append(block)
     quotes = [re.sub(r'^\d+[.、．]', f'{index}.', block, count=1)
               for index, block in enumerate(quality['verifiedQuotes'], 1)]
-    note = ('仅展示已核验的原话，未能核验的条目已省略。' if quotes
-            else '本次选出的引文未通过核验，已省略。')
-    return '\n\n'.join([*blocks, '💬 群圣经', *quotes, note])
+    if notify:
+        note = ('仅展示已核验的原话，未能核验的条目已省略。' if quotes
+                else '本次选出的引文未通过核验，已省略。')
+        return '\n\n'.join([*blocks, '💬 群圣经', *quotes, note])
+    return '\n\n'.join([*blocks, '💬 群圣经', *quotes])
 
 
 async def generate_checked(model, prompt, messages, records, stats, profile=None, *,
-                           pause=asyncio.sleep, allow_quote_omissions=True):
+                           pause=asyncio.sleep, allow_quote_omissions=True, note_omissions=False):
     profile = content_profile(records) if profile is None else profile
     async def request(messages):
         from .models import ModelClient
@@ -274,13 +316,14 @@ async def generate_checked(model, prompt, messages, records, stats, profile=None
         if re.search('DataInspectionFailed|data_inspection_failed|content_filter|content_policy_violation', str(error), re.I):
             if not accepted_quality['fatalIssues']:
                 return trim_quotes(accepted, accepted_quality)
-            fallback = quote_fallback(accepted, accepted_quality) if allow_quote_omissions else None
+            fallback = quote_fallback(accepted, accepted_quality, notify=note_omissions) if allow_quote_omissions else None
             if fallback is not None:
                 return fallback
         raise
     quality = inspect_quality(text, records, stats, profile)
     if quality['fatalIssues']:
-        fallback = (quote_fallback(text, quality) or quote_fallback(accepted, accepted_quality)
+        fallback = (quote_fallback(text, quality, notify=note_omissions)
+                    or quote_fallback(accepted, accepted_quality, notify=note_omissions)
                     if allow_quote_omissions else None)
         if fallback is not None:
             return fallback
