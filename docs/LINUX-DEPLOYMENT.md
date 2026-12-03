@@ -102,14 +102,22 @@ ssh -L 15099:127.0.0.1:5099 -L 16080:127.0.0.1:6080 -L 18794:127.0.0.1:18793 <�
 
 ```bash
 systemctl status xvfb qq snowluma koukou vnc novnc
-systemctl restart koukou      # 只重启业务层
-systemctl restart snowluma    # 会重新注入 QQ
+systemctl restart koukou      # 只重启业务层，不断 QQ
 journalctl -u koukou -n 50
 tail -f /opt/koukou/instance/logs/bot.log
+curl -s http://127.0.0.1:18793/api/state | head -c 800
 ```
+
+### hook 断连的修复顺序（重要）
+
+若业务层持续报「OneBot连接失败」且 3012 不再监听（SnowLuma 日志出现 `session closed` 或 `receive path stale`）：
+
+1. **不要只重启 snowluma**：对已长跑的 QQ 重新附加会卡在 `awaiting readiness`（pipe 连上、账号已识别，但 loggedIn 永远 false），WebUI 的卸载/重载同样无效。
+2. 正确顺序：`systemctl restart qq.service` → 等 40 秒 → `systemctl restart snowluma.service` → 等 65 秒。
+3. QQ 重启后登录态保留（自动登录，无需扫码）；hook 只对「全新启动的 QQ」能完成就绪握手。
 
 ## 已知限制
 
-- QQ 重启后由 SnowLuma 的 `hookAutoLoad` 自动重新注入，无需手动操作；若注入失败，在 WebUI 的进程页点「重载」。
+- 日常 `hookAutoLoad` 会在 QQ 进程出现时自动注入；但 hook 断连后对**已长跑的 QQ** 重新附加会卡 `awaiting readiness`，此时按上面的修复顺序处理。
 - SnowLuma 上游主仓已停止分发，发行包需自行归档留存。
 - 同一 QQ 账号不能同时被 Windows 与服务器两端登录，切换前必须停掉另一端。
