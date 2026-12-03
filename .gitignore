@@ -6,6 +6,7 @@
 *.local.json
 *.local.ps1
 *.local.bat
+*.local.md
 /personas/
 /private/
 **/vision-knowledge/
