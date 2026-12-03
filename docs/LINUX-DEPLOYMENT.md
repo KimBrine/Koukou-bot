@@ -116,6 +116,22 @@ curl -s http://127.0.0.1:18793/api/state | head -c 800
 2. 正确顺序：`systemctl restart qq.service` → 等 40 秒 → `systemctl restart snowluma.service` → 等 65 秒。
 3. QQ 重启后登录态保留（自动登录，无需扫码）；hook 只对「全新启动的 QQ」能完成就绪握手。
 
+### QQ 版本锁定（重要）
+
+SnowLuma 2.4.2 发布于 2026-11-07，对应的 QQ 版本是 **3.2.35-54395**。QQ 3.2.36（2026-11-26 发布）比 SnowLuma 新，实测会在 20–40 分钟内出现无预警 `session closed`（QQ 网络会话被关闭，界面仍显示登录）。因此服务器锁定 3.2.35。
+
+```bash
+# 安装包（sha512 已校验）
+# https://qqdl.gtimg.cn/qqfile/QQNT/9.9.37/beta/816b3c79/linuxqq_3.2.35-54395_amd64.deb
+# sha512: c1dc085f2b50702a7c408aa6b89754ea5588c0646cf259fdf5c34a63f9883e0617008d6503469e6ae25e85bd1fd4063b56d8479dcd86529587c21a7f7316e95c
+
+systemctl stop koukou-watchdog snowluma qq
+dpkg -i --force-downgrade linuxqq_3.2.35-54395_amd64.deb
+systemctl start qq && sleep 45 && systemctl start snowluma
+```
+
+回滚到 3.2.36：`dpkg -i /opt/koukou-dl/linuxqq.deb`（安装时已保留）。
+
 ## 已知限制
 
 - 日常 `hookAutoLoad` 会在 QQ 进程出现时自动注入；但 hook 断连后对**已长跑的 QQ** 重新附加会卡 `awaiting readiness`，此时按上面的修复顺序处理。
