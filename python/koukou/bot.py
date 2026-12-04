@@ -1,6 +1,7 @@
 """Native ordinary-chat pipeline; additional command families remain parity-gated."""
 import asyncio
 from collections import deque
+import logging
 from pathlib import Path
 import random
 import re
@@ -36,6 +37,23 @@ from .question_mode import has_question_marker, is_question_mode, HINT as QUESTI
 from .transport_policy import official, unsupported_request, unavailable
 import json
 
+group_notice_log = logging.getLogger('koukou.group_notice')
+DEFAULT_GROUP_NOTICE_LEAVE_TEXT = '呜，‘{qq}’退群了~'
+DEFAULT_GROUP_NOTICE_JOIN_TEXT = '呜哇，‘{qq}’进群啦~ 欢迎欢迎！'
+GROUP_NOTICE_DEDUP_SECONDS = 300
+
+
+def _positive_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    text = str(value).strip()
+    if text.isascii() and text.isdecimal():
+        number = int(text)
+        return number if number > 0 else None
+    return None
+
 
 class Bot:
     def __init__(self, config, onebot, memory, *, model=None, long_memory=None, plugins=None, settings=None, rand=random.random, music_search=search_song, summary_service=None,
@@ -43,6 +61,7 @@ class Bot:
                  rate_limiter=None, load_image=None, pause=asyncio.sleep, mbti_model=None, mbti_intent_model=None, logger=None):
         self.config, self.onebot, self.memory = config, onebot, memory
         self.model, self.long_memory, self.plugins = model, long_memory, plugins
+        self.logger = logger
         self.music_search = music_search
         self.summaries = summary_service
         self.event_recall = EventRecall(config, onebot, self.summaries.history if self.summaries else None)
@@ -78,6 +97,7 @@ class Bot:
         self.behavior = ReplyBehavior(config, onebot)
         self.poke_diagnostics = {'count':0,'lastAt':0,'lastGroupId':None,'lastUserId':None,'targetBot':False}
         self.last_proactive, self.inflight, self.repeats, self.sent = {}, set(), {}, {}
+        self.group_notice_seen = {}
         self.seen = deque(maxlen=4096)
         self.persona_revision = 0
         self.reply_file = config.data_dir/'native-reply-delivery.json'
@@ -109,7 +129,9 @@ class Bot:
         if not self.current(event, revision) or self.settings.get(key, {}).get("enabled") is False or event.get("group_id") and int(event["group_id"]) in self.config.ids("MUTED_GROUPS"):
             return False
         step = event.get('_native_send_step',0)
-        request = event.get('message_id') if event.get('message_id') is not None else f"notice:{event.get('user_id')}:{event.get('time')}"
+        notice_type = event.get('notice_type')
+        notice_prefix = f"notice:{notice_type}" if notice_type in {'group_increase', 'group_decrease'} else 'notice'
+        request = event.get('message_id') if event.get('message_id') is not None else f"{notice_prefix}:{event.get('user_id')}:{event.get('time')}"
         token = f'{self.onebot.self_id}:{key}:{request}:{step}'
         if token in self.reply_receipts: return False
         record = {'status':'reserved','at':time.time(),'key':key}
@@ -197,7 +219,125 @@ class Bot:
             return
         await self.message(event)
 
+    def _log_group_notice(self, message, *args):
+        group_notice_log.info(message, *args)
+        if self.logger is not None and not isinstance(self.logger, logging.Logger):
+            self.logger.info(message, *args)
+
+    async def group_notice(self, event):
+        notice_type = event.get("notice_type")
+        sub_type = str(event.get("sub_type") or "").strip().lower()
+        raw_group = event.get("group_id")
+        raw_user = event.get("user_id")
+        if str(self.config.get("GROUP_NOTICE_ENABLED", "")).strip().lower() not in {"1", "true", "yes", "on"}:
+            self._log_group_notice(
+                "群成员变动通知跳过：功能未启用（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", raw_group, raw_user,
+            )
+            return False
+        group_id = _positive_int(raw_group)
+        if group_id is None:
+            self._log_group_notice(
+                "群成员变动通知跳过：群号无效（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", raw_group, raw_user,
+            )
+            return False
+        raw_groups = str(self.config.get("GROUP_NOTICE_GROUPS", "")).strip()
+        allowed_groups = self.config.ids("GROUP_NOTICE_GROUPS") if raw_groups else self.config.ids("WHITELIST_GROUPS")
+        if group_id not in allowed_groups:
+            self._log_group_notice(
+                "群成员变动通知跳过：群不在通知范围（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, raw_user,
+            )
+            return False
+        if sub_type in {"kick_me", "disband"}:
+            self._log_group_notice(
+                "群成员变动通知跳过：机器人退群或群已解散（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type, group_id, raw_user,
+            )
+            return False
+        user_id = _positive_int(raw_user)
+        if user_id is None:
+            self._log_group_notice(
+                "群成员变动通知跳过：用户QQ无效（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, raw_user,
+            )
+            return False
+        if str(user_id) == str(self.onebot.self_id or ""):
+            self._log_group_notice(
+                "群成员变动通知跳过：事件对象为机器人自身（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+            return False
+        if group_id in self.config.ids("MUTED_GROUPS"):
+            self._log_group_notice(
+                "群成员变动通知跳过：群处于静音名单（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+            return False
+        key = chat_key(event)
+        revision = self.revision(key)
+        if self.settings.get(key, {}).get("enabled") is False:
+            self._log_group_notice(
+                "群成员变动通知跳过：群开关已关闭（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+            return False
+        if self.quiet(key):
+            self._log_group_notice(
+                "群成员变动通知跳过：当前处于静默时段（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+            return False
+        if not self.current(event, revision):
+            self._log_group_notice(
+                "群成员变动通知跳过：事件已过期或未连接（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+            return False
+        now = time.monotonic()
+        expired = [k for k, seen_at in self.group_notice_seen.items() if now - seen_at >= GROUP_NOTICE_DEDUP_SECONDS]
+        for k in expired:
+            self.group_notice_seen.pop(k, None)
+        raw_time = event.get("time")
+        if isinstance(raw_time, str) and raw_time.strip().isascii() and raw_time.strip().isdecimal():
+            event_time = int(raw_time.strip())
+        elif isinstance(raw_time, (int, float, str, type(None))):
+            event_time = raw_time
+        else:
+            event_time = str(raw_time)
+        dedup_key = (notice_type, group_id, user_id, event_time)
+        if dedup_key in self.group_notice_seen:
+            self._log_group_notice(
+                "群成员变动通知跳过：5分钟内重复事件（type=%s sub_type=%s group=%s user=%s time=%s）",
+                notice_type, sub_type or "-", group_id, user_id, event_time,
+            )
+            return False
+        self.group_notice_seen[dedup_key] = now
+        if len(self.group_notice_seen) > 4096:
+            self.group_notice_seen = dict(list(self.group_notice_seen.items())[-4096:])
+        if notice_type == "group_decrease":
+            template = str(self.config.get("GROUP_NOTICE_LEAVE_TEXT") or "").strip() or DEFAULT_GROUP_NOTICE_LEAVE_TEXT
+        else:
+            template = str(self.config.get("GROUP_NOTICE_JOIN_TEXT") or "").strip() or DEFAULT_GROUP_NOTICE_JOIN_TEXT
+        text = template.replace("{qq}", str(user_id))
+        sent = await self.send(event, text, revision)
+        if sent:
+            self._log_group_notice(
+                "群成员变动通知已发送（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+        else:
+            self._log_group_notice(
+                "群成员变动通知未确认发送（type=%s sub_type=%s group=%s user=%s）",
+                notice_type, sub_type or "-", group_id, user_id,
+            )
+        return bool(sent)
+
     async def notice(self, event):
+        if event.get("notice_type") in {"group_increase", "group_decrease"}:
+            await self.group_notice(event)
+            return
         is_poke = event.get("notice_type") == "poke" or event.get("notice_type") == "notify" and event.get("sub_type") in {"poke", "shake"}
         if is_poke:
             self.poke_diagnostics.update(count=self.poke_diagnostics['count']+1,lastAt=time.time()*1000,lastGroupId=event.get('group_id'),lastUserId=event.get('user_id'),targetBot=str(event.get('target_id'))==self.onebot.self_id)

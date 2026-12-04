@@ -42,6 +42,19 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.timeline.receive(value)
         return value
 
+    def notice_event(self, notice_type, sub_type, *, group_id=200000002, user_id=200000011, operator_id=200000010, event_time=None):
+        value = {
+            "post_type": "notice",
+            "notice_type": notice_type,
+            "sub_type": sub_type,
+            "group_id": group_id,
+            "user_id": user_id,
+            "operator_id": operator_id,
+            "time": time.time() if event_time is None else event_time,
+        }
+        self.timeline.receive(value)
+        return value
+
     async def test_complete_reply_and_duplicate_event(self):
         event = self.event()
         await self.bot.handle(event); await self.bot.handle(event)
@@ -250,6 +263,137 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.handle(self.event(id=4)); await self.bot.handle(self.event(id=5))
         self.assertEqual(len(self.calls), 1)
         self.assertFalse(self.output)
+
+    async def test_group_notice_decrease_leave_and_kick(self):
+        class FailModel:
+            async def chat(self, *args, **kwargs):
+                raise AssertionError("group_notice must not call model")
+
+        self.bot.model = FailModel()
+        self.config.values["GROUP_NOTICE_ENABLED"] = "1"
+        base = time.time()
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_decrease", "leave", event_time=base))
+            await self.bot.handle(self.notice_event("group_decrease", "kick", event_time=base + 1))
+        self.assertEqual(self.output, ["呜，‘200000011’退群了~", "呜，‘200000011’退群了~"])
+        self.assertEqual(self.memory.get("g200000002"), [])
+        self.assertEqual(self.bot.poke_diagnostics["count"], 0)
+        self.assertTrue(any("已发送" in entry for entry in logs.output))
+
+    async def test_group_notice_increase_approve_and_invite(self):
+        class FailModel:
+            async def chat(self, *args, **kwargs):
+                raise AssertionError("group_notice must not call model")
+
+        self.bot.model = FailModel()
+        self.config.values["GROUP_NOTICE_ENABLED"] = "true"
+        base = time.time()
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_increase", "approve", event_time=base))
+            await self.bot.handle(self.notice_event("group_increase", "invite", event_time=base + 1))
+        self.assertEqual(self.output, ["呜哇，‘200000011’进群啦~ 欢迎欢迎！", "呜哇，‘200000011’进群啦~ 欢迎欢迎！"])
+        self.assertEqual(self.memory.get("g200000002"), [])
+        self.assertTrue(any("已发送" in entry for entry in logs.output))
+
+    async def test_group_notice_disabled_when_not_enabled(self):
+        base = time.time()
+        for offset, value in enumerate((None, "0", "false", "")):
+            if value is None:
+                self.config.values.pop("GROUP_NOTICE_ENABLED", None)
+            else:
+                self.config.values["GROUP_NOTICE_ENABLED"] = value
+            with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+                await self.bot.handle(self.notice_event("group_increase", "approve", event_time=base + offset))
+            self.assertTrue(any("未启用" in entry for entry in logs.output))
+        self.assertFalse(self.output)
+
+    async def test_group_notice_group_scope_muted_and_disabled_chat(self):
+        self.config.values.update(GROUP_NOTICE_ENABLED="1", GROUP_NOTICE_GROUPS="200000099")
+        base = time.time()
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_increase", "approve", group_id=200000002, event_time=base))
+            await self.bot.handle(self.notice_event("group_increase", "approve", group_id=200000099, event_time=base + 1))
+        self.assertEqual(self.output, ["呜哇，‘200000011’进群啦~ 欢迎欢迎！"])
+        self.assertTrue(any("不在通知范围" in entry for entry in logs.output))
+
+        self.config.values["GROUP_NOTICE_GROUPS"] = ""
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_increase", "approve", group_id=200000099, event_time=base + 2))
+        self.assertEqual(len(self.output), 1)
+        self.assertTrue(any("不在通知范围" in entry for entry in logs.output))
+
+        self.config.values["MUTED_GROUPS"] = "200000002"
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_decrease", "leave", group_id=200000002, event_time=base + 3))
+        self.assertEqual(len(self.output), 1)
+        self.assertTrue(any("静音" in entry for entry in logs.output))
+
+        self.config.values["MUTED_GROUPS"] = ""
+        self.bot.settings["g200000002"] = {"enabled": False}
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_decrease", "leave", group_id=200000002, event_time=base + 4))
+        self.assertEqual(len(self.output), 1)
+        self.assertTrue(any("群开关已关闭" in entry for entry in logs.output))
+
+    async def test_group_notice_skips_self_invalid_user_kick_me_and_disband(self):
+        self.config.values["GROUP_NOTICE_ENABLED"] = "1"
+        base = time.time()
+        cases = [
+            ("group_increase", "approve", 200000010),
+            ("group_decrease", "leave", "200000010"),
+            ("group_increase", "invite", 0),
+            ("group_increase", "invite", -1),
+            ("group_increase", "invite", None),
+            ("group_increase", "invite", "abc"),
+            ("group_increase", "invite", True),
+            ("group_decrease", "kick_me", 200000011),
+            ("group_decrease", "disband", 200000011),
+        ]
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            for idx, (notice_type, sub_type, uid) in enumerate(cases):
+                await self.bot.handle(self.notice_event(notice_type, sub_type, user_id=uid, event_time=base + idx * 0.1))
+        self.assertFalse(self.output)
+        self.assertEqual(len(logs.output), len(cases))
+
+    async def test_group_notice_deduplicates_duplicate_events_and_cleans_expired(self):
+        self.config.values["GROUP_NOTICE_ENABLED"] = "1"
+        t1 = time.time()
+        event = self.notice_event("group_decrease", "leave", event_time=t1)
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(event)
+            await self.bot.handle(event)
+            await self.bot.handle(self.notice_event("group_decrease", "leave", event_time=t1))
+        self.assertEqual(self.output, ["呜，‘200000011’退群了~"])
+        self.assertEqual(sum("5分钟内重复事件" in entry for entry in logs.output), 2)
+
+        await self.bot.handle(self.notice_event("group_increase", "approve", event_time=t1))
+        self.assertEqual(self.output, ["呜，‘200000011’退群了~", "呜哇，‘200000011’进群啦~ 欢迎欢迎！"])
+
+        expired_key = ("group_decrease", 200000002, 200000099, t1)
+        self.bot.group_notice_seen[expired_key] = time.monotonic() - 301
+        await self.bot.handle(self.notice_event("group_decrease", "leave", user_id=200000099, event_time=t1 + 1))
+        self.assertNotIn(expired_key, self.bot.group_notice_seen)
+        self.assertEqual(len(self.output), 3)
+
+    async def test_group_notice_custom_leave_and_join_templates(self):
+        self.config.values.update(
+            GROUP_NOTICE_ENABLED="1",
+            GROUP_NOTICE_LEAVE_TEXT="再见 {qq}（保留{other}）",
+            GROUP_NOTICE_JOIN_TEXT="欢迎 {qq} 来玩",
+        )
+        base = time.time()
+        await self.bot.handle(self.notice_event("group_decrease", "leave", event_time=base))
+        await self.bot.handle(self.notice_event("group_increase", "invite", event_time=base + 1))
+        self.assertEqual(self.output, ["再见 200000011（保留{other}）", "欢迎 200000011 来玩"])
+
+    async def test_group_notice_respects_quiet_hours(self):
+        self.config.values.update(GROUP_NOTICE_ENABLED="1", QUIET_HOURS="00:00-24:00")
+        base = time.time()
+        with self.assertLogs("koukou.group_notice", level="INFO") as logs:
+            await self.bot.handle(self.notice_event("group_decrease", "leave", event_time=base))
+            await self.bot.handle(self.notice_event("group_increase", "approve", event_time=base + 1))
+        self.assertFalse(self.output)
+        self.assertTrue(all("静默时段" in entry for entry in logs.output))
 
     async def unconfirmed(self, *_):
         return {}
