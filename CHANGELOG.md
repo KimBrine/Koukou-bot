@@ -2,6 +2,8 @@
 
 ## SnowLuma兼容试验（py-snowluma，未发布）
 
+- Koukou 忽略 SnowLuma `#sl` 状态命令，避免自动 +1 复读和把状态命令计入聊天记忆。
+
 - 新增成员进群/退群固定通知（自动功能，不调用模型、不 @ 人）：机器人为群主或群管理员时，收到 OneBot `group_increase`（`approve` / `invite`）或 `group_decrease`（`leave` / `kick`，自动跳过自身及 `kick_me` / `disband`）后在对应群发送固定文案；默认关闭，5 分钟内同事件去重，继续遵守 `MUTED_GROUPS`、静默时段与会话总开关。配置项：`GROUP_NOTICE_ENABLED`（默认 `false`）、`GROUP_NOTICE_GROUPS`（逗号分隔群号，留空沿用 `WHITELIST_GROUPS`）、`GROUP_NOTICE_LEAVE_TEXT`、`GROUP_NOTICE_JOIN_TEXT`（支持 `{qq}`），触发与跳过原因写入 `koukou.group_notice` 日志。
 - 支持 Linux 服务器部署：点歌卡片不再写死 `C:\Windows\Fonts\msyh.ttc`，改为跨平台中文字体探测（`KOUKOU_FONT` / `KOUKOU_FONT_BOLD` 优先，Windows 用微软雅黑、Debian/Ubuntu 用 Noto CJK，均缺失时返回空而不抛异常）；新增 `docs/LINUX-DEPLOYMENT.md` 记录 systemd 服务、端口约定与 SSH 隧道。
 - 群圣经默认静默省略未核验引文；新增 `SUMMARY_QUOTE_NOTE` 开关（默认关闭，开启后显示省略提示）；被拒引文写入 `koukou.summary.quotes` 警告日志，比对前自动清理 QQ 表情/图片/语音占位符与 Markdown 链接语法。

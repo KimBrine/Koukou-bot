@@ -395,6 +395,47 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output)
         self.assertTrue(all("静默时段" in entry for entry in logs.output))
 
+    async def test_group_snowluma_status_command_is_ignored_and_not_repeated(self):
+        self.config.values["AUTO_PLUS_ONE_ENABLED"] = "1"
+        await self.bot.handle(self.event("#sl", id=1))
+        await self.bot.handle(self.event("#sl", id=2))
+        await self.bot.handle(self.event("#SL", id=3))
+        await self.bot.handle(self.event("#SL", id=4))
+        await self.bot.handle(self.event("#sl 看状态", id=5))
+        await self.bot.handle(self.event("#sl 看状态", id=6))
+        await self.bot.handle(self.event("  #sl  ", id=7))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.output, [])
+        self.assertEqual(self.memory.get("g200000002"), [])
+
+    async def test_snowluma_status_clears_repeat_state_without_breaking_normal_plus_one(self):
+        self.config.values.update(AUTO_PLUS_ONE_ENABLED="1", PROACTIVE_RATE="0")
+        await self.bot.handle(self.event("你好", id=1))
+        await self.bot.handle(self.event("#sl", id=2))
+        await self.bot.handle(self.event("你好", id=3))
+        plus_calls = [call for call in self.calls if call[0] == "forward_group_single_msg"]
+        self.assertEqual(plus_calls, [])
+        self.assertEqual([item["content"] for item in self.memory.get("g200000002")], ["你好", "你好"])
+        await self.bot.handle(self.event("你好", id=4))
+        plus_calls = [call for call in self.calls if call[0] == "forward_group_single_msg"]
+        self.assertEqual(len(plus_calls), 1)
+        self.assertEqual(plus_calls[0][1], {"group_id": 200000002, "message_id": 4})
+
+    async def test_normal_group_repeat_still_triggers_plus_one(self):
+        self.config.values["AUTO_PLUS_ONE_ENABLED"] = "1"
+        await self.bot.handle(self.event("你好", id=1))
+        await self.bot.handle(self.event("你好", id=2))
+        plus_calls = [call for call in self.calls if call[0] == "forward_group_single_msg"]
+        self.assertEqual(len(plus_calls), 1)
+        self.assertEqual(plus_calls[0][1], {"group_id": 200000002, "message_id": 2})
+
+    async def test_private_snowluma_status_command_uses_normal_private_flow(self):
+        self.config.values["AUTO_PLUS_ONE_ENABLED"] = "1"
+        await self.bot.handle(self.event("#sl", id=10, private=True))
+        self.assertEqual(len(self.output), 1)
+        self.assertFalse(any(call[0] == "forward_group_single_msg" for call in self.calls))
+        self.assertEqual(self.memory.get("p200000011")[0]["content"], "#sl")
+
     async def unconfirmed(self, *_):
         return {}
 

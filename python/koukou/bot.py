@@ -41,6 +41,7 @@ group_notice_log = logging.getLogger('koukou.group_notice')
 DEFAULT_GROUP_NOTICE_LEAVE_TEXT = '呜，‘{qq}’退群了~'
 DEFAULT_GROUP_NOTICE_JOIN_TEXT = '呜哇，‘{qq}’进群啦~ 欢迎欢迎！'
 GROUP_NOTICE_DEDUP_SECONDS = 300
+SNOWLUMA_STATUS = re.compile(r'^\s*#sl', re.I)
 
 
 def _positive_int(value):
@@ -419,6 +420,9 @@ class Bot:
             fingerprint = repeat_fingerprint(event.get("message", event.get("raw_message")))
             if previous and fingerprint == previous.get("hash") and previous.get("fired"):
                 return
+            self.repeats.pop(key, None)
+            return
+        if not key.startswith('p') and SNOWLUMA_STATUS.match((parsed.text or '').strip()):
             self.repeats.pop(key, None)
             return
         message_id = str(event.get("message_id", ""))
