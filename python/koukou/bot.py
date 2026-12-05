@@ -1049,30 +1049,36 @@ class Bot:
                 await self.send(event, '没有找到准确的歌曲，请检查歌曲ID、歌名和歌手。', revision)
                 return
             # SnowLuma 下 QQ 客户端常把音乐名片渲染成“发送者版本过低”，
-            # 改为发送本地生成的歌曲信息图；失败才退回单条文本链接。
+            # 改为封面图与歌曲信息文字分两条发送；封面下载或发送失败时仍发送文字。
             if str(self.config.get('ONEBOT_IMPLEMENTATION', '')).strip().lower() == 'snowluma':
-                card = None
+                cover = None
                 try:
-                    from .music_card import render_song_card
-                    card = await render_song_card(song, self.config.data_dir / 'music-cards')
+                    from .music_card import download_cover
+                    cover = await download_cover(song, self.config.data_dir / 'music-covers')
                 except Exception:
-                    card = None
-                if card and active():
+                    cover = None
+                if cover:
                     try:
-                        receipts = await self.media.deliver(event, {'images': [str(card)]}, current=active)
+                        if active():
+                            await self.media.deliver(event, {'images': [str(cover)]}, current=active)
                     except Exception:
-                        receipts = []
+                        pass
                     finally:
                         try:
-                            Path(card).unlink(missing_ok=True)
+                            Path(cover).unlink(missing_ok=True)
                         except OSError:
                             pass
-                    if receipts:
-                        return
                 url = song.get('url') or (f"https://music.163.com/song?id={song['id']}"
                                            if song.get('platform') != 'qq'
                                            else f"https://y.qq.com/n/ryqq/songDetail/{song.get('mid') or song['id']}")
-                answer = f"《{song['name']}》—{song['artist']}\n{url}"
+                album = str(song.get('album') or '').strip() or '未知'
+                duration = max(0, int(song.get('duration_ms') or 0)) // 1000
+                answer = (
+                    f"来啦！《{song.get('name') or ''}》— {song.get('artist') or '未知'}\n"
+                    f"专辑：{album}\n"
+                    f"时长：{duration // 60}:{duration % 60:02d}\n"
+                    f"链接：{url}"
+                )
                 if active() and await self.send(event, answer, revision) and self.memory:
                     self.memory.push(chat_key(event), 'assistant', answer)
                 return

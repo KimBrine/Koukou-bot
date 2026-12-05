@@ -2,6 +2,7 @@
 
 ## SnowLuma兼容试验（py-snowluma，未发布）
 
+- 点歌改为封面图与文字信息分两条发送，不再合成卡片。
 - Koukou 忽略 SnowLuma `#sl` 状态命令，避免自动 +1 复读和把状态命令计入聊天记忆。
 
 - 新增成员进群/退群固定通知（自动功能，不调用模型、不 @ 人）：机器人为群主或群管理员时，收到 OneBot `group_increase`（`approve` / `invite`）或 `group_decrease`（`leave` / `kick`，自动跳过自身及 `kick_me` / `disband`）后在对应群发送固定文案；默认关闭，5 分钟内同事件去重，继续遵守 `MUTED_GROUPS`、静默时段与会话总开关。配置项：`GROUP_NOTICE_ENABLED`（默认 `false`）、`GROUP_NOTICE_GROUPS`（逗号分隔群号，留空沿用 `WHITELIST_GROUPS`）、`GROUP_NOTICE_LEAVE_TEXT`、`GROUP_NOTICE_JOIN_TEXT`（支持 `{qq}`），触发与跳过原因写入 `koukou.group_notice` 日志。

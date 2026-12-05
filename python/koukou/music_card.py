@@ -4,6 +4,7 @@ import io
 import os
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Windows ships Microsoft YaHei; Debian/Ubuntu need a CJK font package.
 # KOUKOU_FONT / KOUKOU_FONT_BOLD override the probe for other installations.
@@ -35,18 +36,61 @@ def _font_file(bold=False):
     return None
 
 
+def _cover_referer(url):
+    host = (urlsplit(str(url or '')).hostname or '').lower()
+    if host == 'y.qq.com' or host == 'qq.com' or host.endswith('.qq.com'):
+        return 'https://y.qq.com/'
+    if host == 'music.163.com' or host.endswith('.music.163.com') or host == 'music.126.net' or host.endswith('.music.126.net'):
+        return 'https://music.163.com/'
+    return 'https://music.163.com/'
+
+
+def _image_ext(data):
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return '.png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return '.jpg'
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return '.webp'
+    return '.jpg'
+
+
 async def _cover_bytes(url):
     if not url:
         return None
     try:
         import aiohttp
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-            headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://music.163.com/'}
+            headers = {'User-Agent': 'Mozilla/5.0', 'Referer': _cover_referer(url)}
             async with session.get(url, headers=headers) as response:
                 if response.status != 200:
                     return None
                 data = await response.read()
                 return data if 0 < len(data) <= 6 * 1024 * 1024 else None
+    except Exception:
+        return None
+
+
+async def download_cover(song, directory):
+    if not song:
+        return None
+    url = song.get('cover')
+    if not url:
+        return None
+    data = await _cover_bytes(url)
+    if not data or len(data) > 6 * 1024 * 1024:
+        return None
+    ext = _image_ext(data)
+
+    def _save():
+        target_dir = Path(directory)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / f'cover-{uuid.uuid4().hex}{ext}'
+        path.write_bytes(data)
+        return path
+
+    try:
+        return await asyncio.to_thread(_save)
     except Exception:
         return None
 

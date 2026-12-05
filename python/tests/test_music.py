@@ -79,6 +79,48 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         card = '今日猪猪\n![今日猪猪](https://qqbot.ugcimg.cn/example/pig_card.png)\n[查看我的猪圈](https://web.qun.qq.com/example/pigpen?from=card)'
         self.assertIsNone(parse_music_request(card))
 
+    async def test_download_cover_referer_and_magic_extensions(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from koukou.music_card import _cover_referer, download_cover
+
+        self.assertEqual(_cover_referer('https://music.163.com/cover.jpg'), 'https://music.163.com/')
+        self.assertEqual(_cover_referer('https://p2.music.126.net/cover.jpg'), 'https://music.163.com/')
+        self.assertEqual(_cover_referer('https://y.qq.com/music/photo_new/cover.jpg'), 'https://y.qq.com/')
+        self.assertEqual(_cover_referer('https://img.qq.com/cover.jpg'), 'https://y.qq.com/')
+
+        samples = [
+            ('https://p2.music.126.net/a.jpg', b'\xff\xd8\xff\xe0jpeg', '.jpg'),
+            ('https://p2.music.126.net/b.png', b'\x89PNG\r\n\x1a\npng', '.png'),
+            ('https://y.qq.com/c.webp', b'RIFF\x00\x00\x00\x00WEBPvp8', '.webp'),
+            ('https://y.qq.com/d.bin', b'unknown-magic-bytes', '.jpg'),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'nested-covers'
+            for url, payload, expected_ext in samples:
+                async def fake_bytes(_url, data=payload):
+                    return data
+                with patch('koukou.music_card._cover_bytes', new=fake_bytes):
+                    path = await download_cover({'cover': url}, target)
+                self.assertIsNotNone(path)
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.parent, target)
+                self.assertEqual(path.suffix, expected_ext)
+                self.assertEqual(path.read_bytes(), payload)
+
+            async def empty_bytes(_url):
+                return b''
+            with patch('koukou.music_card._cover_bytes', new=empty_bytes):
+                self.assertIsNone(await download_cover({'cover': 'https://music.163.com/empty.jpg'}, target))
+
+            async def oversize_bytes(_url):
+                return b'\xff\xd8\xff' + b'x' * (6 * 1024 * 1024)
+            with patch('koukou.music_card._cover_bytes', new=oversize_bytes):
+                self.assertIsNone(await download_cover({'cover': 'https://music.163.com/big.jpg'}, target))
+
+            self.assertIsNone(await download_cover({'name': '无封面'}, target))
+
 
 class MusicBotTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -109,32 +151,114 @@ class MusicBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('未确认', self.output[-1])
         self.assertEqual(len(self.memory.get('p200000011')), 1)
 
-    async def test_snowluma_music_sends_rendered_card(self):
-        from pathlib import Path
+    async def test_snowluma_music_sends_cover_then_song_info_text(self):
         from unittest.mock import patch
         self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
-        card = Path(self.temp.name) / 'card.jpg'
-        card.write_bytes(b'jpeg')
-        async def render(song, directory):
-            return card
-        with patch('koukou.music_card.render_song_card', new=render):
-            await self.bot.handle(self.event('点歌 123', private=True))
-        self.assertEqual(len(self.output), 1)
+        covers_dir = self.config.data_dir / 'music-covers'
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        cover = covers_dir / 'cover.jpg'
+        cover.write_bytes(b'\xff\xd8\xff\xe0jpeg')
+
+        async def search(request):
+            return {
+                'platform': '163', 'id': '33516239', 'name': '少女A', 'artist': '椎名もた',
+                'album': '生きる', 'duration_ms': 221500, 'cover': 'https://p2.music.126.net/cover.jpg',
+                'url': 'https://music.163.com/song?id=33516239',
+            }
+
+        async def fake_download(song, directory):
+            return cover
+
+        events = []
+        orig_deliver, orig_send = self.bot.media.deliver, self.bot.send
+
+        async def tracked_deliver(*args, **kwargs):
+            events.append('deliver')
+            return await orig_deliver(*args, **kwargs)
+
+        async def tracked_send(*args, **kwargs):
+            events.append('send')
+            return await orig_send(*args, **kwargs)
+
+        self.bot.music_search = search
+        self.bot.media.deliver = tracked_deliver
+        self.bot.send = tracked_send
+        with patch('koukou.music_card.download_cover', new=fake_download):
+            await self.bot.handle(self.event('点歌 33516239', private=True))
+
+        self.assertEqual(events, ['deliver', 'send'])
+        self.assertEqual(len(self.output), 2)
         self.assertIsInstance(self.output[0], list)
         self.assertEqual(self.output[0][0]['type'], 'image')
-        self.assertFalse(card.exists())
+        self.assertEqual(
+            self.output[1],
+            '来啦！《少女A》— 椎名もた\n专辑：生きる\n时长：3:41\n链接：https://music.163.com/song?id=33516239',
+        )
+        self.assertFalse(cover.exists())
+        self.assertFalse((self.config.data_dir / 'music-cards').exists())
 
-    async def test_snowluma_music_falls_back_to_single_text_link(self):
+    async def test_snowluma_music_sends_text_only_when_cover_download_or_delivery_fails(self):
         from unittest.mock import patch
         self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
-        async def render(song, directory):
+
+        async def search(request):
+            return {
+                'platform': '163', 'id': '123', 'name': '歌曲', 'artist': '歌手',
+                'album': '专辑名', 'duration_ms': 65000, 'cover': 'https://p2.music.126.net/cover.jpg',
+            }
+
+        async def fail_download(song, directory):
             return None
-        with patch('koukou.music_card.render_song_card', new=render):
-            await self.bot.handle(self.event('点歌 123', private=True))
+
+        self.bot.music_search = search
+        with patch('koukou.music_card.download_cover', new=fail_download):
+            await self.bot.handle(self.event('点歌 123', id=1, private=True))
         self.assertEqual(len(self.output), 1)
         self.assertIsInstance(self.output[0], str)
-        self.assertIn('《歌曲》—歌手', self.output[0])
+        self.assertIn('《歌曲》— 歌手', self.output[0])
         self.assertIn('https://music.163.com/song?id=123', self.output[0])
+        self.assertFalse((self.config.data_dir / 'music-cards').exists())
+
+        covers_dir = self.config.data_dir / 'music-covers'
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        cover = covers_dir / 'cover-fail.jpg'
+        cover.write_bytes(b'\xff\xd8\xff\xe0jpeg')
+
+        async def ok_download(song, directory):
+            return cover
+
+        async def fail_deliver(*args, **kwargs):
+            raise RuntimeError('deliver failed')
+
+        self.bot.media.deliver = fail_deliver
+        with patch('koukou.music_card.download_cover', new=ok_download):
+            await self.bot.handle(self.event('点歌 123', id=2, private=True))
+        self.assertEqual(len(self.output), 2)
+        self.assertFalse(cover.exists())
+        self.assertIn('《歌曲》— 歌手', self.output[1])
+
+    async def test_snowluma_music_text_format_zero_pads_duration_and_defaults_empty_album(self):
+        from unittest.mock import patch
+        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
+
+        async def search(request):
+            return {
+                'platform': 'qq', 'id': '743238957', 'mid': '001nx0l533b1J5',
+                'name': '未来人', 'artist': 'ZIP发射乐团', 'album': '', 'duration_ms': 303000,
+            }
+
+        async def no_cover(song, directory):
+            return None
+
+        self.bot.music_search = search
+        with patch('koukou.music_card.download_cover', new=no_cover):
+            await self.bot.handle(self.event('点歌 未来人', id=3, private=True))
+
+        self.assertEqual(len(self.output), 1)
+        self.assertEqual(
+            self.output[0],
+            '来啦！《未来人》— ZIP发射乐团\n专辑：未知\n时长：5:03\n链接：https://y.qq.com/n/ryqq/songDetail/001nx0l533b1J5',
+        )
 
     async def test_policy_change_while_searching_stops_send(self):
         async def search(request):
