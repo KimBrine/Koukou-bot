@@ -121,6 +121,43 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertIsNone(await download_cover({'name': '无封面'}, target))
 
+    async def test_song_record_popularity_and_fetch_song_stats(self):
+        from koukou.music import fetch_song_stats, song_record
+
+        netease = song_record({
+            'id': 33516239, 'name': '少女A', 'artists': [{'name': '椎名もた'}],
+            'album': {'name': '生きる'}, 'duration': 245000, 'pop': 30.0,
+        }, '163')
+        self.assertEqual(netease['popularity'], 30)
+        self.assertEqual(
+            song_record({'id': 1, 'name': '零', 'artists': [{'name': '甲'}], 'popularity': 0}, '163')['popularity'],
+            0,
+        )
+        self.assertIsNone(song_record({'id': 2, 'name': '坏', 'artists': [{'name': '甲'}], 'popularity': 'bad'}, '163')['popularity'])
+        self.assertIsNone(song_record({'songid': 3, 'songname': 'QQ', 'singer': [{'name': '乙'}], 'popularity': 88}, 'qq')['popularity'])
+
+        calls = []
+        async def fake_fetch(url):
+            calls.append(url)
+            return {'total': 139}
+        self.assertEqual(await fetch_song_stats(netease, fetch=fake_fetch), {'comments': 139})
+        self.assertEqual(calls, ['https://music.163.com/api/v1/resource/comments/R_SO_4_33516239?limit=1&offset=0'])
+
+        async def zero_fetch(url):
+            return {'total': 0}
+        self.assertEqual(await fetch_song_stats(netease, fetch=zero_fetch), {'comments': 0})
+
+        qq_calls = []
+        async def fail_if_called(url):
+            qq_calls.append(url)
+            return {'total': 999}
+        self.assertEqual(await fetch_song_stats({'platform': 'qq', 'id': '743238957'}, fetch=fail_if_called), {'comments': None})
+        self.assertEqual(qq_calls, [])
+
+        async def timeout_fetch(url):
+            raise TimeoutError('timed out')
+        self.assertEqual(await fetch_song_stats(netease, fetch=timeout_fetch), {'comments': None})
+
 
 class MusicBotTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -151,7 +188,7 @@ class MusicBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('未确认', self.output[-1])
         self.assertEqual(len(self.memory.get('p200000011')), 1)
 
-    async def test_snowluma_music_sends_cover_then_song_info_text(self):
+    async def test_snowluma_music_sends_single_mixed_message_with_cover_and_stats(self):
         from unittest.mock import patch
         self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
         covers_dir = self.config.data_dir / 'music-covers'
@@ -162,103 +199,139 @@ class MusicBotTests(unittest.IsolatedAsyncioTestCase):
         async def search(request):
             return {
                 'platform': '163', 'id': '33516239', 'name': '少女A', 'artist': '椎名もた',
-                'album': '生きる', 'duration_ms': 221500, 'cover': 'https://p2.music.126.net/cover.jpg',
+                'album': '生きる', 'duration_ms': 245000, 'popularity': 30,
+                'cover': 'https://p2.music.126.net/cover.jpg',
                 'url': 'https://music.163.com/song?id=33516239',
             }
 
         async def fake_download(song, directory):
             return cover
 
-        events = []
-        orig_deliver, orig_send = self.bot.media.deliver, self.bot.send
+        async def fake_stats(song):
+            return {'comments': 139}
 
-        async def tracked_deliver(*args, **kwargs):
-            events.append('deliver')
-            return await orig_deliver(*args, **kwargs)
+        send_calls = []
+        orig_onebot_send = self.bot.onebot.send
 
-        async def tracked_send(*args, **kwargs):
-            events.append('send')
-            return await orig_send(*args, **kwargs)
+        async def tracked_onebot_send(key, payload, **kwargs):
+            send_calls.append((key, payload))
+            return await orig_onebot_send(key, payload, **kwargs)
 
+        self.bot.onebot.send = tracked_onebot_send
         self.bot.music_search = search
-        self.bot.media.deliver = tracked_deliver
-        self.bot.send = tracked_send
-        with patch('koukou.music_card.download_cover', new=fake_download):
+        with patch('koukou.music_card.download_cover', new=fake_download), \
+             patch('koukou.music.fetch_song_stats', new=fake_stats):
             await self.bot.handle(self.event('点歌 33516239', private=True))
 
-        self.assertEqual(events, ['deliver', 'send'])
-        self.assertEqual(len(self.output), 2)
-        self.assertIsInstance(self.output[0], list)
-        self.assertEqual(self.output[0][0]['type'], 'image')
-        self.assertEqual(
-            self.output[1],
-            '来啦！《少女A》— 椎名もた\n专辑：生きる\n时长：3:41\n链接：https://music.163.com/song?id=33516239',
-        )
-        self.assertFalse(cover.exists())
-        self.assertFalse((self.config.data_dir / 'music-cards').exists())
-
-    async def test_snowluma_music_sends_text_only_when_cover_download_or_delivery_fails(self):
-        from unittest.mock import patch
-        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
-
-        async def search(request):
-            return {
-                'platform': '163', 'id': '123', 'name': '歌曲', 'artist': '歌手',
-                'album': '专辑名', 'duration_ms': 65000, 'cover': 'https://p2.music.126.net/cover.jpg',
-            }
-
-        async def fail_download(song, directory):
-            return None
-
-        self.bot.music_search = search
-        with patch('koukou.music_card.download_cover', new=fail_download):
-            await self.bot.handle(self.event('点歌 123', id=1, private=True))
+        self.assertEqual(len(send_calls), 1)
         self.assertEqual(len(self.output), 1)
-        self.assertIsInstance(self.output[0], str)
-        self.assertIn('《歌曲》— 歌手', self.output[0])
-        self.assertIn('https://music.163.com/song?id=123', self.output[0])
+        self.assertIsInstance(self.output[0], list)
+        self.assertEqual([seg['type'] for seg in self.output[0]], ['image', 'text'])
+        expected = (
+            '来啦！《少女A》— 椎名もた\n'
+            '💿 专辑：生きる\n'
+            '⏱️ 时长：4:05\n'
+            '🔥 热度：30\n'
+            '💬 评论数：139\n'
+            '🔗 链接：https://music.163.com/song?id=33516239'
+        )
+        self.assertEqual(self.output[0][1]['data']['text'], expected)
+        self.assertFalse(cover.exists())
         self.assertFalse((self.config.data_dir / 'music-cards').exists())
 
-        covers_dir = self.config.data_dir / 'music-covers'
-        covers_dir.mkdir(parents=True, exist_ok=True)
-        cover = covers_dir / 'cover-fail.jpg'
-        cover.write_bytes(b'\xff\xd8\xff\xe0jpeg')
-
-        async def ok_download(song, directory):
-            return cover
-
-        async def fail_deliver(*args, **kwargs):
-            raise RuntimeError('deliver failed')
-
-        self.bot.media.deliver = fail_deliver
-        with patch('koukou.music_card.download_cover', new=ok_download):
-            await self.bot.handle(self.event('点歌 123', id=2, private=True))
-        self.assertEqual(len(self.output), 2)
-        self.assertFalse(cover.exists())
-        self.assertIn('《歌曲》— 歌手', self.output[1])
-
-    async def test_snowluma_music_text_format_zero_pads_duration_and_defaults_empty_album(self):
+    async def test_snowluma_music_sends_single_text_when_no_cover(self):
         from unittest.mock import patch
         self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
 
         async def search(request):
             return {
-                'platform': 'qq', 'id': '743238957', 'mid': '001nx0l533b1J5',
-                'name': '未来人', 'artist': 'ZIP发射乐团', 'album': '', 'duration_ms': 303000,
+                'platform': '163', 'id': '33516239', 'name': '少女A', 'artist': '椎名もた',
+                'album': '生きる', 'duration_ms': 245000, 'popularity': 30,
+                'url': 'https://music.163.com/song?id=33516239',
             }
 
         async def no_cover(song, directory):
             return None
 
+        async def fake_stats(song):
+            return {'comments': 139}
+
         self.bot.music_search = search
+        with patch('koukou.music_card.download_cover', new=no_cover), \
+             patch('koukou.music.fetch_song_stats', new=fake_stats):
+            await self.bot.handle(self.event('点歌 33516239', private=True))
+
+        self.assertEqual(len(self.output), 1)
+        self.assertIsInstance(self.output[0], str)
+        self.assertIn('💿 专辑：生きる', self.output[0])
+        self.assertIn('⏱️ 时长：4:05', self.output[0])
+        self.assertIn('🔥 热度：30', self.output[0])
+        self.assertIn('💬 评论数：139', self.output[0])
+        self.assertIn('🔗 链接：https://music.163.com/song?id=33516239', self.output[0])
+
+    async def test_snowluma_music_unknown_stats_on_qq_and_stats_error(self):
+        from unittest.mock import patch
+        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
+
+        async def qq_search(request):
+            return {
+                'platform': 'qq', 'id': '743238957', 'mid': '001nx0l533b1J5',
+                'name': '未来人', 'artist': 'ZIP发射乐团', 'album': '',
+                'duration_ms': 600000, 'popularity': None,
+            }
+
+        async def no_cover(song, directory):
+            return None
+
+        self.bot.music_search = qq_search
         with patch('koukou.music_card.download_cover', new=no_cover):
-            await self.bot.handle(self.event('点歌 未来人', id=3, private=True))
+            await self.bot.handle(self.event('点歌 未来人', id=1, private=True))
 
         self.assertEqual(len(self.output), 1)
         self.assertEqual(
             self.output[0],
-            '来啦！《未来人》— ZIP发射乐团\n专辑：未知\n时长：5:03\n链接：https://y.qq.com/n/ryqq/songDetail/001nx0l533b1J5',
+            '来啦！《未来人》— ZIP发射乐团\n'
+            '💿 专辑：未知\n'
+            '⏱️ 时长：10:00\n'
+            '🔥 热度：未知\n'
+            '💬 评论数：未知\n'
+            '🔗 链接：https://y.qq.com/n/ryqq/songDetail/001nx0l533b1J5',
         )
+
+        async def failing_stats(song):
+            raise RuntimeError('stats error')
+
+        async def netease_no_pop(request):
+            return {'platform': '163', 'id': '123', 'name': '歌曲', 'artist': '歌手', 'duration_ms': 65000, 'popularity': None}
+
+        self.bot.music_search = netease_no_pop
+        with patch('koukou.music_card.download_cover', new=no_cover), \
+             patch('koukou.music.fetch_song_stats', new=failing_stats):
+            await self.bot.handle(self.event('点歌 123', id=2, private=True))
+
+        self.assertEqual(len(self.output), 2)
+        self.assertIn('🔥 热度：未知', self.output[1])
+        self.assertIn('💬 评论数：未知', self.output[1])
+
+    async def test_snowluma_music_duration_zero_padding_and_mixed_validation(self):
+        from unittest.mock import patch
+        self.config.values['ONEBOT_IMPLEMENTATION'] = 'snowluma'
+
+        async def no_cover(song, directory):
+            return None
+
+        for idx, (ms, expected_duration) in enumerate([(245000, '4:05'), (600000, '10:00')], 1):
+            async def search(request, duration=ms):
+                return {'platform': 'qq', 'id': str(idx), 'name': '歌', 'artist': '手', 'duration_ms': duration, 'popularity': None}
+            self.bot.music_search = search
+            with patch('koukou.music_card.download_cover', new=no_cover):
+                await self.bot.handle(self.event(f'点歌 歌曲{idx}', id=idx, private=True))
+            self.assertIn(f'⏱️ 时长：{expected_duration}', self.output[-1])
+
+        event = self.event('测试', id=99, private=True)
+        for bad in ['not-dict', {'images': 'not-list', 'text': 'a'}, {'images': [], 'text': 123}, {'images': [], 'text': ''}, {'images': ['missing-file.jpg'], 'text': 'hi'}]:
+            with self.assertRaises(ValueError):
+                await self.bot.media.deliver(event, {'mixed': bad})
 
     async def test_policy_change_while_searching_stops_send(self):
         async def search(request):

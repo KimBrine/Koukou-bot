@@ -75,9 +75,21 @@ class MediaDelivery:
             raise ValueError("音乐名片格式无效")
         images = result.get("images", [])
         sticker_images = result.get('stickerImages', [])
-        if not isinstance(images, list) or not isinstance(sticker_images, list) or len(images)+len(sticker_images) > 100:
+        mixed = result.get("mixed")
+        mixed_images, mixed_text = [], ""
+        if mixed is not None:
+            if not isinstance(mixed, dict):
+                raise ValueError("图文混排格式无效")
+            mixed_images = mixed.get("images", [])
+            raw_text = mixed.get("text", "")
+            if not isinstance(mixed_images, list) or not isinstance(raw_text, str):
+                raise ValueError("图文混排格式无效")
+            mixed_text = raw_text
+            if not mixed_images and not mixed_text:
+                raise ValueError("图文混排内容为空")
+        if not isinstance(images, list) or not isinstance(sticker_images, list) or len(images)+len(sticker_images)+len(mixed_images) > 100:
             raise ValueError("图片结果无效")
-        for image in images+sticker_images:
+        for image in images+sticker_images+mixed_images:
             if not isinstance(image, str) or not image:
                 raise ValueError("图片路径无效")
             if not image.startswith(("https://", "http://", "data:image/")) and not local_path(image).is_file():
@@ -177,6 +189,16 @@ class MediaDelivery:
                 segment = await self.onebot.image_segment(image, sticker=True) if hasattr(self.onebot, 'image_segment') else {'type':'image','data':{'file':image,'sub_type':1,'subType':1}}
                 segments.append(segment)
             if not await dispatch(lambda: self.onebot.send(key, segments)):
+                return sent
+        if mixed is not None:
+            segments = []
+            for image in mixed_images:
+                file = image if image.startswith(("http://", "https://", "data:")) else local_path(image).as_uri()
+                segment = await self.onebot.image_segment(file) if hasattr(self.onebot, 'image_segment') else {'type':'image','data':{'file':file}}
+                segments.append(segment)
+            if mixed_text:
+                segments.append({"type": "text", "data": {"text": mixed_text}})
+            if not await dispatch(lambda: self.onebot.send(key, segments), message=mixed_text):
                 return sent
         for file in files:
             # File segments return message IDs and can be recalled. Only explicitly unsupported

@@ -1,5 +1,6 @@
 """Public song metadata only; no audio downloads or entitlement bypass."""
 import json
+import math
 import re
 import unicodedata
 from urllib.parse import urlsplit, parse_qs, quote
@@ -22,6 +23,21 @@ def clean(text):
 
 def valid_id(request):
     return bool(re.fullmatch(r'[A-Za-z0-9]{8,32}', request['id'])) and request['platform'] == 'qq' if request.get('idKind') == 'mid' else bool(re.fullmatch(r'\d{1,20}', request['id']))
+
+
+def _parse_int(value, *, min_value=0, max_value=None):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(str(value).strip()) if isinstance(value, str) else float(value)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(number):
+        return None
+    parsed = int(round(number))
+    if parsed < min_value or (max_value is not None and parsed > max_value):
+        return None
+    return parsed
 
 
 def parse_music_request(text, quoted_text=''):
@@ -136,16 +152,50 @@ def song_record(raw, platform):
         cover = ('https://y.qq.com/music/photo_new/T002R300x300M000' + str(album_mid) + '.jpg') if album_mid else ''
         duration = raw.get('interval') or raw.get('duration') or 0
         duration_ms = int(duration) * 1000 if raw.get('interval') else int(duration or 0)
+        popularity = None
     else:
         album = raw.get('album') or raw.get('al') or {}
         album_name = album.get('name') or raw.get('albumname') or ''
         cover = album.get('picUrl') or raw.get('picUrl') or ''
         duration_ms = int(raw.get('duration') or raw.get('dt') or 0)
+        raw_pop = raw.get('popularity') if raw.get('popularity') is not None else raw.get('pop')
+        popularity = _parse_int(raw_pop, min_value=0, max_value=100)
     if cover.startswith('http://'):
         cover = 'https://' + cover[7:]
     return {'id': id, 'name': name, 'artist': '/'.join(artists), 'artists': artists, 'platform': platform, 'mid': mid,
             'album': str(album_name or ''), 'cover': str(cover or ''), 'duration_ms': max(0, duration_ms),
+            'popularity': popularity,
             'url': 'https://y.qq.com/n/ryqq/songDetail/'+str(mid or id) if platform == 'qq' else 'https://music.163.com/song?id='+id}
+
+
+async def fetch_song_stats(song, fetch=None):
+    if not isinstance(song, dict) or song.get('platform') != '163':
+        return {'comments': None}
+    song_id = str(song.get('id') or '').strip()
+    if not re.fullmatch(r'\d{1,20}', song_id):
+        return {'comments': None}
+    url = f'https://music.163.com/api/v1/resource/comments/R_SO_4_{song_id}?limit=1&offset=0'
+    try:
+        if fetch is None:
+            import aiohttp
+            headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://music.163.com/'}
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+                async with session.get(url, headers=headers) as response:
+                    if response.status != 200:
+                        return {'comments': None}
+                    data = bytearray()
+                    async for block in response.content.iter_chunked(65536):
+                        data.extend(block)
+                        if len(data) > 1024 * 1024:
+                            return {'comments': None}
+                    value = json.loads(data)
+        else:
+            value = await fetch(url)
+    except Exception:
+        return {'comments': None}
+    if not isinstance(value, dict):
+        return {'comments': None}
+    return {'comments': _parse_int(value.get('total'), min_value=0)}
 
 
 async def _search_title(request, platform, fetch):

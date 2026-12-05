@@ -1049,7 +1049,7 @@ class Bot:
                 await self.send(event, '没有找到准确的歌曲，请检查歌曲ID、歌名和歌手。', revision)
                 return
             # SnowLuma 下 QQ 客户端常把音乐名片渲染成“发送者版本过低”，
-            # 改为封面图与歌曲信息文字分两条发送；封面下载或发送失败时仍发送文字。
+            # 改为封面图与歌曲信息图文混排单条发送；无封面时退回单条文字。
             if str(self.config.get('ONEBOT_IMPLEMENTATION', '')).strip().lower() == 'snowluma':
                 cover = None
                 try:
@@ -1057,31 +1057,54 @@ class Bot:
                     cover = await download_cover(song, self.config.data_dir / 'music-covers')
                 except Exception:
                     cover = None
-                if cover:
+                try:
+                    comments = None
                     try:
-                        if active():
-                            await self.media.deliver(event, {'images': [str(cover)]}, current=active)
+                        from .music import fetch_song_stats
+                        stats = await fetch_song_stats(song)
+                        if isinstance(stats, dict):
+                            comments = stats.get('comments')
                     except Exception:
-                        pass
-                    finally:
+                        comments = None
+                    url = song.get('url') or (f"https://music.163.com/song?id={song['id']}"
+                                               if song.get('platform') != 'qq'
+                                               else f"https://y.qq.com/n/ryqq/songDetail/{song.get('mid') or song['id']}")
+                    album = str(song.get('album') or '').strip() or '未知'
+                    duration = max(0, int(song.get('duration_ms') or 0)) // 1000
+                    popularity = song.get('popularity')
+                    pop_text = (str(int(round(popularity)))
+                                if isinstance(popularity, (int, float)) and not isinstance(popularity, bool)
+                                and popularity == popularity else '未知')
+                    comments_text = (str(int(comments))
+                                     if isinstance(comments, int) and not isinstance(comments, bool) and comments >= 0
+                                     else '未知')
+                    answer = (
+                        f"来啦！《{song.get('name') or ''}》— {song.get('artist') or '未知'}\n"
+                        f"💿 专辑：{album}\n"
+                        f"⏱️ 时长：{duration // 60}:{duration % 60:02d}\n"
+                        f"🔥 热度：{pop_text}\n"
+                        f"💬 评论数：{comments_text}\n"
+                        f"🔗 链接：{url}"
+                    )
+                    if cover:
+                        if active():
+                            receipts = await self.media.deliver(
+                                event,
+                                {'mixed': {'images': [str(cover)], 'text': answer}},
+                                current=active,
+                            )
+                            if receipts and self.memory:
+                                self.memory.push(chat_key(event), 'assistant', answer)
+                        return
+                    if active() and await self.send(event, answer, revision) and self.memory:
+                        self.memory.push(chat_key(event), 'assistant', answer)
+                    return
+                finally:
+                    if cover:
                         try:
                             Path(cover).unlink(missing_ok=True)
                         except OSError:
                             pass
-                url = song.get('url') or (f"https://music.163.com/song?id={song['id']}"
-                                           if song.get('platform') != 'qq'
-                                           else f"https://y.qq.com/n/ryqq/songDetail/{song.get('mid') or song['id']}")
-                album = str(song.get('album') or '').strip() or '未知'
-                duration = max(0, int(song.get('duration_ms') or 0)) // 1000
-                answer = (
-                    f"来啦！《{song.get('name') or ''}》— {song.get('artist') or '未知'}\n"
-                    f"专辑：{album}\n"
-                    f"时长：{duration // 60}:{duration % 60:02d}\n"
-                    f"链接：{url}"
-                )
-                if active() and await self.send(event, answer, revision) and self.memory:
-                    self.memory.push(chat_key(event), 'assistant', answer)
-                return
             receipts = await self.media.deliver(event, {'music': {'type': song['platform'], 'id': song['id']}}, current=active)
             if not receipts:
                 await self.send(event, '音乐名片的发送回执未确认，请先在QQ核对；不会自动重发。', revision)
