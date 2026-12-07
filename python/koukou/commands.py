@@ -130,7 +130,7 @@ class CommandRegistry:
         for id, name, trigger, ai in BUILTINS:
             item = {"id": id, "name": name, "trigger": trigger, "ai": ai, "enabled": id in {"help", "question", "music", "summary", "clear-memory", "request-sticker"} or id == "poke" and self.config.enabled("POKE_REPLY_ENABLED"),
                     "scope": "group" if id in MANAGEMENT else "groups" if id == "request-poke" else "all",
-                    "groups": [], "adminOnly": id == "clear-memory" or id == "summary" and bool(self.config.ids('ADMIN_USERS')), "description": name, "management": id in MANAGEMENT,
+                    "groups": [], "adminOnly": id == "clear-memory", "description": name, "management": id in MANAGEMENT,
                     "whitelistOnly": id == "request-poke", "responseMode": "fixed", **settings.get(id, {})}
             if id.startswith('id-check'):
                 groups = sorted(self.config.ids('ID_CHECK_GROUPS'))
@@ -144,6 +144,8 @@ class CommandRegistry:
             item.update(id=id, management=id in MANAGEMENT, whitelistOnly=id == "request-poke")
             if id == 'clear-memory':
                 item['adminOnly'] = True; item['protected'] = True
+            if id == 'summary':
+                item['adminOnly'] = False
             if id == 'self-recall':
                 item['adminOnly'] = False
             if id == 'request-poke':
@@ -248,9 +250,7 @@ class CommandRegistry:
             return True
         if int(event["user_id"]) in self.config.ids("ADMIN_USERS"):
             return True
-        role = event.get("_member_role") or (event.get("sender") or {}).get("role")
-        return (item.get("id") == "summary" and bool(event.get("group_id"))
-                and role in {"owner", "admin"})
+        return False
 
     def save_plugin(self, payload):
         item = next((item for item in self.plugin_entries() if item["id"] == payload.get("id")), None)
@@ -293,14 +293,10 @@ class CommandRegistry:
         for item in items:
             section = next((title for title, ids in HELP_SECTIONS if item.get('id') in ids), '更多')
             trigger = item['trigger']
-            summary_permission = ''
-            if item.get('id') == 'summary':
-                summary_permission = '（机器人管理员/群主/群管理员）'
-                trigger += summary_permission
-                if group:
-                    trigger += f'\n   /sumup [消息数] — 按指定条数总结{summary_permission}'
+            if item.get('id') == 'summary' and group:
+                trigger += '\n   /sumup [消息数] — 按指定条数总结'
             badge = ''
-            if item.get('adminOnly') and item.get('id') != 'summary':
+            if item.get('adminOnly'):
                 badge += '（管理员）'
             if item.get('id') in {'id-check', 'id-check-kick'}:
                 badge += '（操作员/管理员）'
@@ -319,4 +315,4 @@ class CommandRegistry:
         if not blocks:
             return '当前会话没有可用指令。'
         return ("📋 当前会话可用指令\n\n" + '\n\n'.join(blocks) +
-                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；群总结和 /sumup 另允许群主/群管理员；静默时段和概率触发规则仍然生效。")
+                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；静默时段和概率触发规则仍然生效。")

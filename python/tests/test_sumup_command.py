@@ -63,25 +63,54 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.summary_jobs), 1)
         self.assertIn('已提交群总结任务', self.output[-1])
 
-    async def test_group_admin_role_is_fetched_when_event_has_none(self):
-        async def api(action, params):
-            self.assertEqual(action, 'get_group_member_info')
-            self.assertTrue(params.get('no_cache'))
-            return {'role': 'admin'}
-        self.bot.onebot.api = api
-        event = self.addressed('/sumup 50')
+    async def test_ordinary_member_can_submit_sumup(self):
+        for msg_id, extra_sender in [(1, {'role': 'member'}), (2, None)]:
+            event = self.addressed('/sumup 50', id=msg_id)
+            event['user_id'] = 200000099
+            if extra_sender is not None:
+                event['sender'] = extra_sender
+            await self.bot.handle(event)
+            self.assertIn('已提交最近 50 条消息的群总结任务', self.output[-1])
+            self.assertNotIn('需要管理员权限', self.output[-1])
+        self.assertEqual(len(self.summary_jobs), 2)
+        self.assertEqual(self.calls, [])
+
+    async def test_ordinary_member_can_submit_full_summary(self):
+        event = self.addressed('/群总结')
         event['user_id'] = 200000099
+        event['sender'] = {'role': 'member'}
         await self.bot.handle(event)
         self.assertEqual(len(self.summary_jobs), 1)
+        self.assertIn('已提交群总结任务', self.output[-1])
+        self.assertNotIn('需要管理员权限', self.output[-1])
 
     async def test_checks_permission_before_parse_and_reports_invalid_count(self):
-        unauthorised = self.addressed('/sumup 0')
-        unauthorised['user_id'] = 200000099
-        await self.bot.handle(unauthorised)
-        self.assertIn('需要管理员权限', self.output[-1])
-        for id, invalid in enumerate(['/sumup', '/sumup -2', '/sumup 2.5', '/sumup 10001'], 2):
-            await self.bot.handle(self.addressed(invalid, id=id))
+        self.bot.commands.save_builtin({'id': 'summary', 'enabled': False})
+        disabled_sumup = self.addressed('/sumup 0', id=1)
+        disabled_sumup['user_id'] = 200000099
+        await self.bot.handle(disabled_sumup)
+        self.assertEqual(self.output[-1], '此指令未在当前会话启用。')
+        self.assertNotIn('需要管理员权限', self.output[-1])
+
+        disabled_full = self.addressed('/群总结', id=2)
+        disabled_full['user_id'] = 200000099
+        await self.bot.handle(disabled_full)
+        self.assertEqual(self.output[-1], '此指令未在当前会话启用。')
+        self.assertNotIn('需要管理员权限', self.output[-1])
+
+        self.bot.commands.save_builtin({'id': 'summary', 'enabled': True})
+        for id, invalid in enumerate(['/sumup 0', '/sumup', '/sumup -2', '/sumup 2.5', '/sumup 10001'], 3):
+            event = self.addressed(invalid, id=id)
+            event['user_id'] = 200000099
+            event['sender'] = {'role': 'member'}
+            await self.bot.handle(event)
             self.assertIn('1～10000 的整数', self.output[-1])
+
+        clear_event = self.addressed('/清除记忆', id=8)
+        clear_event['user_id'] = 200000099
+        clear_event['sender'] = {'role': 'member'}
+        await self.bot.handle(clear_event)
+        self.assertIn('需要管理员权限', self.output[-1])
         self.assertEqual(self.summary_jobs, [])
 
     async def test_notes_existing_task_and_stays_separate_from_question_mode(self):

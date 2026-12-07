@@ -57,18 +57,34 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_lists_admin_commands_with_permission_label(self):
         group_help = self.registry.help(self.event())
-        self.assertIn('/群总结 [天数]（机器人管理员/群主/群管理员）', group_help)
-        self.assertIn('/sumup [消息数] — 按指定条数总结（机器人管理员/群主/群管理员）', group_help)
+        self.assertNotIn('（机器人管理员/群主/群管理员）', group_help)
+        self.assertNotIn('群总结和 /sumup 另允许群主/群管理员', group_help)
+        self.assertNotIn('/群总结 [天数]（管理员）', group_help)
+        self.assertIn('/群总结 [天数]', group_help)
+        self.assertIn('/sumup [消息数] — 按指定条数总结', group_help)
+        self.assertIn('/清除记忆 [全部]（管理员）', group_help)
 
-    async def test_group_admin_does_not_unlock_other_admin_commands(self):
-        event = self.event()
-        event['user_id'] = 200000099
-        event['sender'] = {'role': 'admin'}
+    async def test_ordinary_member_can_run_summary_while_other_admin_commands_stay_restricted(self):
+        write_json(self.config.data_dir / 'command-center.json', {
+            'version': 1, 'builtins': {'summary': {'enabled': True, 'adminOnly': True}}
+        })
+        member_event = self.event()
+        member_event['user_id'] = 200000099
+        member_event['sender'] = {'role': 'member'}
         summary = self.registry.get('summary')
-        self.assertTrue(self.registry.allowed(summary, event))
-        self.assertFalse(self.registry.allowed(self.registry.get('clear-memory'), event))
+        self.assertFalse(summary['adminOnly'])
+        self.assertTrue(self.registry.allowed(summary, member_event))
+        self.assertFalse(self.registry.allowed(self.registry.get('clear-memory'), member_event))
         self.assertFalse(self.registry.allowed({'enabled': True, 'scope': 'all', 'groups': [],
-                                                'adminOnly': True, 'id': 'plugin:jm'}, event))
+                                                'adminOnly': True, 'id': 'plugin:jm'}, member_event))
+
+        admin_event = self.event()
+        admin_event['user_id'] = 200000099
+        admin_event['sender'] = {'role': 'admin'}
+        self.assertTrue(self.registry.allowed(summary, admin_event))
+        self.assertFalse(self.registry.allowed(self.registry.get('clear-memory'), admin_event))
+        self.assertFalse(self.registry.allowed({'enabled': True, 'scope': 'all', 'groups': [],
+                                                'adminOnly': True, 'id': 'plugin:jm'}, admin_event))
 
     async def test_help_keeps_id_check_commands_for_configured_group(self):
         self.config.values.update(ID_CHECK_GROUPS='200000002', ID_CHECK_ENABLED='0', ID_CHECK_KICK_ENABLED='0')

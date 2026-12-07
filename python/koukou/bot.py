@@ -564,11 +564,15 @@ class Bot:
             clear_request = re.fullmatch(r'[/／]\s*(?:清除记忆|清空记忆|重置记忆)\s*(全部|all)?\s*[。！!~～.…]*', parsed.text,re.I)
             if summary_request or clear_request:
                 feature = 'summary' if summary_request else 'clear-memory'
-                if summary_request:
-                    await self.prepare_group_role(event)
-                allowed = self.commands.allowed(self.commands.get(feature), event) if self.commands else int(event['user_id']) in self.config.ids('ADMIN_USERS')
+                if self.commands:
+                    allowed = self.commands.allowed(self.commands.get(feature), event)
+                elif summary_request:
+                    allowed = True
+                else:
+                    allowed = int(event['user_id']) in self.config.ids('ADMIN_USERS')
                 if not allowed:
-                    await self.send(event, '此指令未在当前会话启用，或需要管理员权限。', revision); return
+                    denied = '此指令未在当前会话启用。' if summary_request else '此指令未在当前会话启用，或需要管理员权限。'
+                    await self.send(event, denied, revision); return
                 if summary_request:
                     if private or not self.summaries:
                         await self.send(event, '请在要总结的群里@我，或使用控制台群总结入口。', revision); return
@@ -747,29 +751,10 @@ class Bot:
         finally:
             self.mbti_running.discard(group)
 
-    async def prepare_group_role(self, event):
-        """Attach the sender's role for group-admin authorization when missing."""
-        if not event.get('group_id'):
-            return ''
-        sender = event.get('sender') if isinstance(event.get('sender'), dict) else {}
-        role = str(sender.get('role') or event.get('_member_role') or '')
-        if role not in {'owner', 'admin', 'member'}:
-            try:
-                info = await self.onebot.api('get_group_member_info', {
-                    'group_id': int(event['group_id']), 'user_id': int(event['user_id']), 'no_cache': True})
-                role = str(info.get('role') or '') if isinstance(info, dict) else ''
-            except Exception:
-                role = ''
-        if role in {'owner', 'admin', 'member'}:
-            event['_member_role'] = role
-        return role
-
     async def respond_count_summary(self, event, args, revision):
-        await self.prepare_group_role(event)
-        allowed = (self.commands.allowed(self.commands.get('summary'), event) if self.commands
-                   else int(event['user_id']) in self.config.ids('ADMIN_USERS'))
+        allowed = self.commands.allowed(self.commands.get('summary'), event) if self.commands else True
         if not allowed:
-            await self.send(event, '此指令未在当前会话启用，或需要管理员权限。', revision)
+            await self.send(event, '此指令未在当前会话启用。', revision)
             return
         digits = args.strip()
         count = int(digits) if re.fullmatch(r"[0-9]{1,5}", digits) else 0
