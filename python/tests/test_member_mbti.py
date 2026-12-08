@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 from aiohttp import ServerDisconnectedError
 
-from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, event_context, request_target, read_guess, read_type, read_jp, read_tf, jp_decision, tf_decision, semantic_target
+from koukou.member_mbti import Evidence, HISTORY_TIMEOUT, MemberMbti, event_context, evidence_rows, peer_context, request_target, read_guess, read_type, read_jp, read_tf, jp_decision, tf_decision, semantic_target
 from koukou.models import ModelQueueTimeout
 
 
@@ -342,3 +342,91 @@ class MemberMbtiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(read_guess('{"type":"INTP","reason":"旧版格式"}', evidence))
         self.assertIsNone(read_guess(json.dumps(guess_payload('ESTX')), evidence))
         self.assertIsNone(read_guess(json.dumps(guess_payload('ESTJ', reason='他说「具体原话」')), evidence))
+
+    def test_read_type_handles_axis_breakdown_trailing_code_and_quotes(self):
+        split_json = json.dumps({'EI': 'i', 'SN': 'n', 'TF': 't', 'JP': 'j', 'reason': '先独自整理后再收束结论'}, ensure_ascii=False)
+        self.assertEqual(read_type(split_json), ('INTJ', '先独自整理后再收束结论'))
+        breakdown = 'E：主动组织话题。\nN：偏爱抽象类比。\nT：重视一致标准。\nJ：会先定下计划。'
+        self.assertEqual(read_type(breakdown), ('ENTJ', ''))
+        trailing = 'I：倾向先独自整理。\nS：注重具体步骤。\nT：看重逻辑依据。\nP：随情况灵活调整。\n\nINFP'
+        self.assertEqual(read_type(trailing), ('INFP', ''))
+        long_reason = '偏好结合具体经历做长线拆解，常借“自嘲式”表达带出想法，在讨论中也更重前后逻辑是否自洽而非一时附和'
+        parsed = read_type(json.dumps({'type': 'INTP', 'reason': long_reason}, ensure_ascii=False))
+        self.assertEqual(parsed, ('INTP', long_reason.replace('“', '').replace('”', '')))
+
+    def test_single_weak_evidence_does_not_flip_jp_or_tf_and_meta_is_filtered(self):
+        self.assertEqual(jp_decision(1, 0, fallback='P'), 'J')
+        self.assertEqual(jp_decision(0, 1, fallback='J'), 'P')
+        self.assertEqual(jp_decision(1, 0, fallback='P', min_evidence=2), 'P')
+        self.assertEqual(tf_decision(1, 0, fallback='F'), 'T')
+        self.assertEqual(tf_decision(0, 1, fallback='T'), 'F')
+        self.assertEqual(tf_decision(1, 0, fallback='F', min_evidence=2), 'F')
+        self.assertEqual(tf_decision(2, 1, fallback='F'), 'T')
+        before = 1767283200
+        rows = [
+            {'id': '1', 'time': before - 50, 'userId': '7', 'text': '我不是e吗，大家觉得呢'},
+            {'id': '2', 'time': before - 45, 'userId': '7', 'text': '好了现在是E了哈哈'},
+            {'id': '3', 'time': before - 40, 'userId': '7', 'text': '我是E人还是I人呢'},
+            {'id': '4', 'time': before - 35, 'userId': '7', 'text': '💬 群员圣经\n1. E（外向）· 引用依据 3 条支持 / 0 条相反'},
+            {'id': '5', 'time': before - 30, 'userId': '7', 'text': '• 示例群友 - 称号 (ISTJ) 发言45条，平均13.6字'},
+            {'id': '6', 'time': before - 25, 'userId': '7', 'text': '@所有人 周五团建活动通知，无论你性格外向还是慢热都可以参加'},
+            {'id': '7', 'time': before - 20, 'userId': '7', 'text': '我先把明天的实验记录核对一遍再决定要不要改方案'},
+            {'id': '8', 'time': before - 10, 'userId': '8', 'text': '我也觉得先把数据核对完比较稳妥'},
+        ]
+        ev = evidence_rows(rows, '7', before - 100, before, 'cmd')
+        self.assertEqual([item.text for item in ev], ['我先把明天的实验记录核对一遍再决定要不要改方案'])
+        self.assertEqual(peer_context(rows, '7', before - 100, before, 'cmd'), '')
+
+    def test_nonstrict_read_guess_truncates_extra_indices_and_preserves_quote_index(self):
+        evidence = [Evidence(f'合成发言{i}', f'合成发言{i}', i) for i in range(1, 8)]
+        payload = guess_payload('INTJ', reason='偏好“先独立整理”，再给出明确步骤与执行边界', quotes=[
+            {'letter': 'I', 'index': 6, 'comment': '先自己消化再表达'},
+        ])
+        payload['dimensions']['EI']['support'] = [1, 2, 3, 4, 5, 6]
+        payload['dimensions']['EI']['counter'] = [6, 7]
+        self.assertIsNone(read_guess(json.dumps(payload), evidence))
+        parsed = read_guess(json.dumps(payload), evidence, with_evidence=True, strict=False)
+        self.assertIsNotNone(parsed)
+        kind, reason, quotes, counts = parsed
+        self.assertEqual(kind, 'INTJ')
+        self.assertNotIn('“', reason)
+        self.assertEqual(counts['I'], {'support': 4, 'counter': 1})
+        self.assertEqual(quotes['I'][0].text, '合成发言6')
+        broken = json.dumps(guess_payload('INTJ'), ensure_ascii=False).replace('"counter": []', '"counter": [2')
+        self.assertIsNone(read_guess(broken, evidence))
+        repaired = read_guess(broken, evidence, with_evidence=True, strict=False)
+        self.assertIsNotNone(repaired)
+        self.assertEqual(repaired[0], 'INTJ')
+
+    async def test_full_span_passed_to_early_passes_and_partial_mismatch_keeps_matching_quotes(self):
+        before = 1767283200
+        target = [{'id': f't{i}', 'time': before - 250000 + i * 3600, 'userId': '7',
+                   'text': f'第{i}条独立发言，讨论不同话题的具体安排和想法'} for i in range(1, 51)]
+        peers = [{'id': f'p{i}', 'time': before - 20 - i, 'userId': str(8 + i),
+                  'text': '群友自己的普通聊天记录样本'} for i in range(1, 5)]
+        seen_type_inputs = []
+
+        async def chat(prompt, messages, **options):
+            if prompt.startswith('你是群聊人格观察者'):
+                seen_type_inputs.append(messages[0]['content'])
+                return json.dumps({'type': 'ENFP', 'reason': '初判偏好探索与交流'}, ensure_ascii=False)
+            if prompt.startswith('只判断 JP 一个轴'):
+                return '{"j":0,"p":0,"choice":"?"}'
+            if prompt.startswith('只判断 TF 一个轴'):
+                return '{"t":2,"f":0,"choice":"T"}'
+            payload = guess_payload('ENFP', reason='新版四阶段一致理由', quotes=[
+                {'letter': 'E', 'index': 1, 'comment': '主动展开交流'},
+                {'letter': 'F', 'index': 3, 'comment': '照顾他人感受'},
+            ])
+            return json.dumps(payload, ensure_ascii=False)
+
+        checker = MemberMbti(None, None, history=SimpleNamespace(),
+                             archive=SimpleNamespace(read=lambda *_: target + peers))
+        result = await checker.infer(100, '7', before_id='cmd', before_time=before,
+                                     current=lambda: True, model=SimpleNamespace(chat=chat))
+        self.assertIn('第1条独立发言', seen_type_inputs[0])
+        self.assertIn('第50条独立发言', seen_type_inputs[0])
+        self.assertIn('我会猜 ENTP', result)
+        self.assertNotIn('初判偏好探索与交流', result)
+        self.assertIn('主动展开交流', result)
+        self.assertNotIn('照顾他人感受', result)

@@ -735,19 +735,22 @@ class Bot:
             if result and active():
                 label = re.sub(r'[\s\[\]<>@]+', ' ', str(name)).strip()[:40] or '这位群员'
                 pieces = f'{label}：{result}'.split('\n\n')
-                nodes = [{'type': 'node', 'data': {
-                    'name': self.config.get('BOT_NAME', 'Koukou'),
-                    'uin': self.onebot.self_id,
-                    'content': [{'type': 'text', 'data': {'text': piece}}],
-                }} for piece in pieces]
-                try:
-                    await self.onebot.api('send_group_forward_msg', {'group_id': group, 'messages': nodes}, timeout=120)
-                except Exception as error:
-                    if ambiguous_send(error):
-                        raise
-                    for piece in pieces:
-                        if active():
-                            await self.send(event, piece, revision)
+                if len(pieces) == 1:
+                    await self.send(event, pieces[0], revision)
+                else:
+                    nodes = [{'type': 'node', 'data': {
+                        'name': self.config.get('BOT_NAME', 'Koukou'),
+                        'uin': self.onebot.self_id,
+                        'content': [{'type': 'text', 'data': {'text': piece}}],
+                    }} for piece in pieces]
+                    try:
+                        await self.onebot.api('send_group_forward_msg', {'group_id': group, 'messages': nodes}, timeout=120)
+                    except Exception as error:
+                        if ambiguous_send(error):
+                            raise
+                        for piece in pieces:
+                            if active():
+                                await self.send(event, piece, revision)
         finally:
             self.mbti_running.discard(group)
 

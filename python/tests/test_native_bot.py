@@ -206,6 +206,38 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.handle(self.event('十六型里更像哪一型？', id=3))
         self.assertEqual(len(classified), 2)
 
+    async def test_group_mbti_sends_single_paragraph_plain_and_report_as_forward(self):
+        from types import SimpleNamespace
+        member_id = 200000099
+        forwarded = []
+        async def api(action, params, timeout=None):
+            if action == 'get_group_member_info':
+                return {'group_id': 200000002, 'user_id': member_id, 'card': '甲同学'}
+            if action == 'send_group_forward_msg':
+                forwarded.append(params['messages'])
+                return {'message_id': 999}
+            raise AssertionError(f'unexpected action: {action}')
+        replies = iter([
+            '暂时没能读到足够的群历史来判断，等会儿再试吧。',
+            '从近三天能查到的发言看，我会猜 INTP。整体偏理性克制。（娱乐猜测，引用依据见下）\n\n💬 群员圣经\n1. I（内向）· 引用依据 1 条支持 / 0 条相反\n“先想清楚再说” （发送于12月08日 10:00）\n先独立整理想法。',
+        ])
+        async def infer(group, user, **kwargs):
+            return next(replies)
+        self.bot.onebot.api = api
+        self.bot.member_mbti = SimpleNamespace(infer=infer)
+        for index in (1, 2):
+            event = self.event(id=index)
+            event['message'] = [
+                {'type': 'at', 'data': {'qq': self.bot.onebot.self_id}},
+                {'type': 'text', 'data': {'text': '猜猜'}},
+                {'type': 'at', 'data': {'qq': str(member_id)}},
+                {'type': 'text', 'data': {'text': '的MBTI'}},
+            ]
+            await self.bot.handle(event)
+        self.assertEqual(self.output, ['甲同学：暂时没能读到足够的群历史来判断，等会儿再试吧。'])
+        self.assertEqual(len(forwarded), 1)
+        self.assertEqual(len(forwarded[0]), 2)
+
     async def test_busy_group_context_does_not_force_three_bubbles(self):
         previous = "之前的讨论用于理解背景。"
         for index in range(28):
