@@ -1,11 +1,13 @@
 """Native ordinary-chat pipeline; additional command families remain parity-gated."""
 import asyncio
 from collections import deque
+from datetime import datetime, timedelta
 import logging
 from pathlib import Path
 import random
 import re
 import time
+import unicodedata
 from .messages import chat_key, parse_message, quiet_hour, repeat_fingerprint, reply_segments
 from .models import clean_reply, ModelError
 from .plugins import decode_result
@@ -28,7 +30,7 @@ from .messages import Message
 from .observability import ReplyLog
 from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
-from .forward_records import expand_forward_records
+from .forward_records import CHINA, expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
 from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
 from .summary_jobs import ambiguous_send
@@ -38,9 +40,14 @@ from .transport_policy import official, unsupported_request, unavailable
 import json
 
 group_notice_log = logging.getLogger('koukou.group_notice')
-DEFAULT_GROUP_NOTICE_LEAVE_TEXT = '呜，‘{qq}’退群了~'
-DEFAULT_GROUP_NOTICE_JOIN_TEXT = '呜哇，‘{qq}’进群啦~ 欢迎欢迎！'
+DEFAULT_GROUP_NOTICE_LEAVE_TEXT = '呜，‘{name}’（{qq}）退群了~'
+DEFAULT_GROUP_NOTICE_LEAVE_TEXT_NO_NAME = '呜，‘{qq}’退群了~'
+DEFAULT_GROUP_NOTICE_JOIN_TEXT = '呜哇，‘{name}’（{qq}）进群啦~ 欢迎欢迎！'
+DEFAULT_GROUP_NOTICE_JOIN_TEXT_NO_NAME = '呜哇，‘{qq}’进群啦~ 欢迎欢迎！'
 GROUP_NOTICE_DEDUP_SECONDS = 300
+GROUP_NOTICE_NAME_TIMEOUT = 3
+GROUP_NOTICE_ARCHIVE_DAYS = 7
+GROUP_NOTICE_NAME_MAX_LEN = 40
 SNOWLUMA_STATUS = re.compile(r'^\s*#sl', re.I)
 
 
@@ -54,6 +61,13 @@ def _positive_int(value):
         number = int(text)
         return number if number > 0 else None
     return None
+
+
+def _clean_group_notice_name(value):
+    if value is None:
+        return ''
+    text = ''.join(ch for ch in str(value) if unicodedata.category(ch) not in {'Cc', 'Zl', 'Zp'})
+    return text.strip()[:GROUP_NOTICE_NAME_MAX_LEN].strip()
 
 
 class Bot:
@@ -225,6 +239,46 @@ class Bot:
         if self.logger is not None and not isinstance(self.logger, logging.Logger):
             self.logger.info(message, *args)
 
+    async def _group_notice_name(self, group_id, user_id, event):
+        uid_str = str(user_id)
+        sender = event.get("sender")
+        if isinstance(sender, dict):
+            for field in ("card", "nickname"):
+                candidate = _clean_group_notice_name(sender.get(field))
+                if candidate and candidate != uid_str:
+                    return candidate
+        try:
+            info = await asyncio.wait_for(
+                self.onebot.api("get_group_member_info", {"group_id": group_id, "user_id": user_id, "no_cache": True}),
+                GROUP_NOTICE_NAME_TIMEOUT,
+            )
+            if isinstance(info, dict):
+                for field in ("card", "nickname"):
+                    candidate = _clean_group_notice_name(info.get(field))
+                    if candidate and candidate != uid_str:
+                        return candidate
+        except Exception:
+            pass
+        archive = getattr(self.summaries, "archive", None)
+        if archive is not None and hasattr(archive, "read"):
+            try:
+                today = datetime.now(CHINA).date()
+                days = [
+                    (today - timedelta(days=offset)).strftime("%Y-%m-%d")
+                    for offset in range(GROUP_NOTICE_ARCHIVE_DAYS - 1, -1, -1)
+                ]
+                records = await asyncio.to_thread(archive.read, group_id, days)
+                if isinstance(records, list):
+                    for record in reversed(records):
+                        if not isinstance(record, dict) or str(record.get("userId", "")) != uid_str:
+                            continue
+                        candidate = _clean_group_notice_name(record.get("name"))
+                        if candidate and candidate != uid_str:
+                            return candidate
+            except Exception:
+                pass
+        return ""
+
     async def group_notice(self, event):
         notice_type = event.get("notice_type")
         sub_type = str(event.get("sub_type") or "").strip().lower()
@@ -317,21 +371,38 @@ class Bot:
         self.group_notice_seen[dedup_key] = now
         if len(self.group_notice_seen) > 4096:
             self.group_notice_seen = dict(list(self.group_notice_seen.items())[-4096:])
-        if notice_type == "group_decrease":
-            template = str(self.config.get("GROUP_NOTICE_LEAVE_TEXT") or "").strip() or DEFAULT_GROUP_NOTICE_LEAVE_TEXT
+        name = await self._group_notice_name(group_id, user_id, event)
+        custom_key = "GROUP_NOTICE_LEAVE_TEXT" if notice_type == "group_decrease" else "GROUP_NOTICE_JOIN_TEXT"
+        custom_template = str(self.config.get(custom_key) or "").strip()
+        if custom_template:
+            template = custom_template
+            if not name and "{name}" in template:
+                template = (
+                    template.replace("‘{name}’（{qq}）", "‘{qq}’")
+                    .replace("'{name}'({qq})", "'{qq}'")
+                    .replace("{name}（{qq}）", "{qq}")
+                    .replace("{name}({qq})", "{qq}")
+                )
+                text = template.replace("{qq}", str(user_id)).replace("{name}", "")
+                text = re.sub(r"‘’|“”|（）|\(\)", "", text)
+            else:
+                text = template.replace("{qq}", str(user_id)).replace("{name}", name)
+        elif notice_type == "group_decrease":
+            template = DEFAULT_GROUP_NOTICE_LEAVE_TEXT if name else DEFAULT_GROUP_NOTICE_LEAVE_TEXT_NO_NAME
+            text = template.replace("{qq}", str(user_id)).replace("{name}", name)
         else:
-            template = str(self.config.get("GROUP_NOTICE_JOIN_TEXT") or "").strip() or DEFAULT_GROUP_NOTICE_JOIN_TEXT
-        text = template.replace("{qq}", str(user_id))
+            template = DEFAULT_GROUP_NOTICE_JOIN_TEXT if name else DEFAULT_GROUP_NOTICE_JOIN_TEXT_NO_NAME
+            text = template.replace("{qq}", str(user_id)).replace("{name}", name)
         sent = await self.send(event, text, revision)
         if sent:
             self._log_group_notice(
-                "群成员变动通知已发送（type=%s sub_type=%s group=%s user=%s）",
-                notice_type, sub_type or "-", group_id, user_id,
+                "群成员变动通知已发送（type=%s sub_type=%s group=%s user=%s name=%s）",
+                notice_type, sub_type or "-", group_id, user_id, name or "-",
             )
         else:
             self._log_group_notice(
-                "群成员变动通知未确认发送（type=%s sub_type=%s group=%s user=%s）",
-                notice_type, sub_type or "-", group_id, user_id,
+                "群成员变动通知未确认发送（type=%s sub_type=%s group=%s user=%s name=%s）",
+                notice_type, sub_type or "-", group_id, user_id, name or "-",
             )
         return bool(sent)
 

@@ -427,6 +427,93 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output)
         self.assertTrue(all("静默时段" in entry for entry in logs.output))
 
+    async def test_group_notice_leave_uses_archive_name_and_fallback_when_missing(self):
+        from datetime import datetime, timedelta
+        import json
+        from types import SimpleNamespace
+        from koukou.forward_records import CHINA
+        from koukou.summary_history import DailyArchive
+
+        self.config.values.update(GROUP_NOTICE_ENABLED="1", SUMMARY_ENABLED="1")
+        async def fail_api(action, params):
+            raise RuntimeError("member left")
+        self.bot.onebot.api = fail_api
+
+        archive = DailyArchive(self.config, self.bot.onebot)
+        today = datetime.now(CHINA).date()
+        older_day = (today - timedelta(days=2)).strftime("%Y-%m-%d")
+        today_day = today.strftime("%Y-%m-%d")
+        older_file = archive.file(200000002, older_day)
+        older_file.parent.mkdir(parents=True, exist_ok=True)
+        older_file.write_text(
+            json.dumps({"id": "1", "time": time.time() - 172800, "userId": "2082695746", "name": "旧昵称", "text": "hi"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        today_file = archive.file(200000002, today_day)
+        today_file.write_text(
+            "\n".join([
+                json.dumps({"id": "2", "time": time.time() - 60, "userId": "2082695746", "name": "沐影\n\x00", "text": "hello"}, ensure_ascii=False),
+                json.dumps({"id": "3", "time": time.time() - 30, "userId": "200000099", "name": "路人", "text": "hey"}, ensure_ascii=False),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        self.bot.summaries = SimpleNamespace(archive=archive)
+
+        base = time.time()
+        await self.bot.handle(self.notice_event("group_decrease", "leave", user_id=2082695746, event_time=base))
+        self.assertEqual(self.output, ["呜，‘沐影’（2082695746）退群了~"])
+
+        self.bot.summaries = None
+        await self.bot.handle(self.notice_event("group_decrease", "leave", user_id=2082695746, event_time=base + 1))
+        self.assertEqual(self.output[-1], "呜，‘2082695746’退群了~")
+
+    async def test_group_notice_join_uses_member_info_card(self):
+        self.config.values["GROUP_NOTICE_ENABLED"] = "1"
+        async def api(action, params):
+            self.assertEqual(action, "get_group_member_info")
+            self.assertEqual(params, {"group_id": 200000002, "user_id": 2082695746, "no_cache": True})
+            return {"user_id": 2082695746, "card": "沐影", "nickname": "原昵称"}
+        self.bot.onebot.api = api
+        await self.bot.handle(self.notice_event("group_increase", "approve", user_id=2082695746))
+        self.assertEqual(self.output, ["呜哇，‘沐影’（2082695746）进群啦~ 欢迎欢迎！"])
+
+    async def test_group_notice_join_member_info_timeout_or_error_falls_back_to_qq(self):
+        from unittest.mock import patch
+
+        self.config.values["GROUP_NOTICE_ENABLED"] = "1"
+        base = time.time()
+        async def slow_api(action, params):
+            await asyncio.sleep(0.5)
+            return {"card": "不应超时返回"}
+        self.bot.onebot.api = slow_api
+        with patch("koukou.bot.GROUP_NOTICE_NAME_TIMEOUT", 0.05):
+            await self.bot.handle(self.notice_event("group_increase", "approve", user_id=2082695746, event_time=base))
+        self.assertEqual(self.output, ["呜哇，‘2082695746’进群啦~ 欢迎欢迎！"])
+
+        async def broken_api(action, params):
+            raise RuntimeError("onebot error")
+        self.bot.onebot.api = broken_api
+        await self.bot.handle(self.notice_event("group_increase", "invite", user_id=2082695746, event_time=base + 1))
+        self.assertEqual(self.output, ["呜哇，‘2082695746’进群啦~ 欢迎欢迎！", "呜哇，‘2082695746’进群啦~ 欢迎欢迎！"])
+
+    async def test_group_notice_custom_leave_template_with_name(self):
+        self.config.values.update(
+            GROUP_NOTICE_ENABLED="1",
+            GROUP_NOTICE_LEAVE_TEXT="呜，‘{name}’（{qq}）走了~",
+        )
+        base = time.time()
+        async def api_with_card(action, params):
+            return {"card": "沐影"}
+        self.bot.onebot.api = api_with_card
+        await self.bot.handle(self.notice_event("group_decrease", "leave", user_id=2082695746, event_time=base))
+        self.assertEqual(self.output, ["呜，‘沐影’（2082695746）走了~"])
+
+        async def api_empty(action, params):
+            return {}
+        self.bot.onebot.api = api_empty
+        await self.bot.handle(self.notice_event("group_decrease", "leave", user_id=2082695746, event_time=base + 1))
+        self.assertEqual(self.output[-1], "呜，‘2082695746’走了~")
+
     async def test_group_snowluma_status_command_is_ignored_and_not_repeated(self):
         self.config.values["AUTO_PLUS_ONE_ENABLED"] = "1"
         await self.bot.handle(self.event("#sl", id=1))
