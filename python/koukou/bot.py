@@ -30,6 +30,7 @@ from .messages import Message
 from .observability import ReplyLog
 from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
+from .banned_list import BannedList
 from .forward_records import CHINA, expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
 from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
@@ -122,6 +123,7 @@ class Bot:
         self.reply_requests={token.rsplit(':',1)[0] for token in self.reply_receipts}
         self.id_check = IdCheck(config, onebot, self.commands, can_send=lambda key: not self.quiet(key) and self.settings.get(key,{}).get('enabled') is not False and (not key.startswith('g') or int(key[1:]) not in config.ids('MUTED_GROUPS')))
         self.file_commands = FileCommands(config, onebot, self.commands, self.media, self.settings)
+        self.banned_list = BannedList(config, onebot)
 
     def quiet(self, key):
         settings = self.settings.get(key, {})
@@ -630,6 +632,16 @@ class Bot:
                 return
             if feature == 'help':
                 await self.send(event,self.commands.help(event),revision); return
+            if feature == 'banned-list':
+                if official(self.config):
+                    await self.send(event, unavailable('banned-list'), revision)
+                    return
+                policy = self.commands.get('banned-list') if self.commands else None
+                result = await self.banned_list.run(event, current=lambda: self.current(event, revision), policy=policy)
+                for text in (result if isinstance(result, list) else [result] if result else []):
+                    if not await self.send(event, text, revision):
+                        break
+                return
         if direct:
             summary_request = re.fullmatch(r'\s*[/／]?\s*(?:群总结|群聊总结|今日总结|每日总结)\s*(?:d\s*)?(\d{1,2})?\s*[。！!~～]?\s*', parsed.text,re.I)
             clear_request = re.fullmatch(r'[/／]\s*(?:清除记忆|清空记忆|重置记忆)\s*(全部|all)?\s*[。！!~～.…]*', parsed.text,re.I)
