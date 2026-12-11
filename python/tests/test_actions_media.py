@@ -37,6 +37,9 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
                 if action == 'get_group_member_info':
                     uid = params['user_id']
                     return {"user_id": uid, "role": outer.roles[uid], "nickname": "群友"+str(uid)}
+                if action == 'get_group_member_list' and getattr(outer, 'member_list', None) is not None:
+                    outer.member_list_queries = getattr(outer, 'member_list_queries', 0) + 1
+                    return list(outer.member_list)
                 outer.calls.append((action, params))
                 return {}
         class Model:
@@ -247,6 +250,157 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
     async def test_imported_management_policy_cannot_expand_to_all_groups(self):
         rule = {**self.registry.get('owner-mute'), 'scope': 'all'}
         self.assertFalse(self.registry.allowed(rule, self.event('禁言他')))
+
+    async def test_text_mention_resolves_from_recent_speaker(self):
+        self.roles[20] = 'member'
+        self.member_list = [{'user_id': 20, 'nickname': '原名', 'card': '御坂'}]
+        ev = self.event('冒泡', actor=20, mention=None, at=False)
+        ev['sender'] = {'user_id': 20, 'nickname': '原名', 'card': '御坂'}
+        self.actions.observe(ev, parse_message(ev['message'], '10'))
+        with self.assertLogs('koukou.actions', level='INFO') as cm:
+            await self.handle(
+                self.event('禁言@御坂 一分钟', mention=None),
+                {'intent': 'mute', 'targets': [{'id': '20', 'evidence': 'named'}], 'duration': '一分钟'},
+            )
+            self.assertEqual(getattr(self, 'member_list_queries', 0), 0)
+            self.actions.pending.clear()
+            await self.handle(
+                self.event('禁言@御坂两分钟', mention=None),
+                {'intent': 'mute', 'targets': [], 'duration': '两分钟'},
+            )
+        bans = [(p['user_id'], p['duration']) for action, p in self.calls if action == 'set_group_ban']
+        self.assertEqual(bans, [(20, 60), (20, 120)])
+        self.assertFalse(any('请回复要操作的那条消息' in r for r in self.replies))
+        self.assertEqual(len(self.replies), 2)
+        self.assertTrue(any('"clarify_reason": ""' in msg and '禁言@御坂' not in msg for msg in cm.output))
+
+    async def test_text_mention_resolves_from_cached_member_list_and_digit_nickname(self):
+        self.roles[21] = 'member'
+        self.member_list = [
+            {'user_id': 10, 'nickname': 'Koukou', 'card': ''},
+            {'user_id': 21, 'nickname': '妹', 'card': '御坂10032'},
+        ]
+        clock = [1000.0]
+        self.actions.now = lambda: clock[0]
+        await self.handle(
+            self.event('禁言@御坂10032一分钟', mention=None),
+            {'intent': 'mute', 'targets': [], 'duration': '一分钟'},
+        )
+        clock[0] = 1030.0
+        await self.handle(
+            self.event('禁言@御坂10032两分钟', mention=None),
+            {'intent': 'mute', 'targets': [{'id': '21', 'evidence': 'named'}], 'duration': '两分钟'},
+        )
+        clock[0] = 1061.0
+        await self.handle(
+            self.event('禁言@御坂10032三分钟', mention=None),
+            {'intent': 'mute', 'targets': [{'id': '21', 'evidence': 'named'}], 'duration': '三分钟'},
+        )
+        bans = [(p['user_id'], p['duration']) for action, p in self.calls if action == 'set_group_ban']
+        self.assertEqual(bans, [(21, 60), (21, 120), (21, 180)])
+        self.assertEqual(self.member_list_queries, 2)
+
+    async def test_text_mention_ambiguous_or_missing_clarifies_and_logs(self):
+        self.roles.update({20: 'member', 21: 'member'})
+        # 两个含“御坂”的昵称无法精确唯一匹配 -> clarify
+        self.member_list = [
+            {'user_id': 20, 'nickname': '御坂美琴', 'card': ''},
+            {'user_id': 21, 'nickname': '御坂妹', 'card': ''},
+        ]
+        with self.assertLogs('koukou.actions', level='INFO') as cm1:
+            await self.handle(
+                self.event('禁言@御坂一分钟', mention=None),
+                {'intent': 'mute', 'targets': [], 'duration': '一分钟'},
+            )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+        self.assertTrue(any('"clarify_reason": "targets_empty"' in msg and '禁言@御坂' not in msg for msg in cm1.output))
+
+        # 群成员名片重名（两人都叫“御坂”）-> 宁可追问也不误禁
+        self.actions.pending.clear(); self.replies.clear()
+        self.member_list = [
+            {'user_id': 20, 'nickname': '御坂', 'card': ''},
+            {'user_id': 21, 'nickname': '原名', 'card': '御坂'},
+        ]
+        with self.assertLogs('koukou.actions', level='INFO') as cm2:
+            await self.handle(
+                self.event('禁言@御坂一分钟', mention=None),
+                {'intent': 'mute', 'targets': [{'id': '20', 'evidence': 'recent'}], 'duration': '一分钟'},
+            )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+        self.assertTrue(any('"clarify_reason": "not_grounded"' in msg for msg in cm2.output))
+
+        # @不存在的人 -> clarify
+        self.actions.pending.clear(); self.replies.clear()
+        self.member_list = [{'user_id': 20, 'nickname': '御坂', 'card': ''}]
+        await self.handle(
+            self.event('禁言@不存在的人一分钟', mention=None),
+            {'intent': 'mute', 'targets': [], 'duration': '一分钟'},
+        )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+
+    async def test_real_at_and_pronoun_regression_paths(self):
+        self.roles[20] = 'member'
+        self.member_list = [{'user_id': 20, 'nickname': '御坂', 'card': ''}]
+        await self.handle(
+            self.event('禁言一分钟', mention=20),
+            {'intent': 'mute', 'targets': [{'id': '20', 'evidence': 'mention'}], 'duration': '一分钟'},
+        )
+        self.assertEqual([(p['user_id'], p['duration']) for a, p in self.calls if a == 'set_group_ban'], [(20, 60)])
+        self.assertEqual(getattr(self, 'member_list_queries', 0), 0)
+
+        self.calls.clear(); self.replies.clear(); self.actions.pending.clear()
+        await self.handle(
+            self.event('禁言他', mention=None),
+            {'intent': 'mute', 'targets': [], 'duration': '一分钟'},
+        )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+
+    async def test_text_mention_pointing_to_bot_never_targets_bot(self):
+        self.roles[20] = 'member'
+        self.member_list = [
+            {'user_id': 10, 'nickname': 'Koukou', 'card': ''},
+            {'user_id': 20, 'nickname': '御坂', 'card': ''},
+        ]
+        await self.handle(
+            self.event('禁言@Koukou一分钟', mention=None),
+            {'intent': 'mute', 'targets': [{'id': '10', 'evidence': 'named'}], 'duration': '一分钟'},
+        )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+
+        self.actions.pending.clear(); self.replies.clear()
+        await self.handle(
+            self.event('@Koukou 禁言@御坂一分钟', mention=None),
+            {'intent': 'mute', 'targets': [{'id': '20', 'evidence': 'named'}], 'duration': '一分钟'},
+        )
+        self.assertEqual([(p['user_id'], p['duration']) for a, p in self.calls if a == 'set_group_ban'], [(20, 60)])
+
+    async def test_low_confidence_with_unique_and_ambiguous_text_mention(self):
+        self.roles.update({20: 'member', 21: 'member'})
+        self.member_list = [{'user_id': 20, 'nickname': '御坂', 'card': ''}]
+        await self.handle(
+            self.event('禁言@御坂一分钟', mention=None),
+            {'intent': 'mute', 'confidence': 0.75, 'targets': [{'id': '20', 'evidence': 'named'}], 'duration': '一分钟'},
+        )
+        self.assertEqual([(p['user_id'], p['duration']) for a, p in self.calls if a == 'set_group_ban'], [(20, 60)])
+
+        self.calls.clear(); self.replies.clear(); self.actions.pending.clear(); self.actions.member_list_cache.clear()
+        self.member_list = [
+            {'user_id': 20, 'nickname': '御坂', 'card': ''},
+            {'user_id': 21, 'nickname': '原名', 'card': '御坂'},
+        ]
+        with self.assertLogs('koukou.actions', level='INFO') as cm:
+            await self.handle(
+                self.event('禁言@御坂一分钟', mention=None),
+                {'intent': 'mute', 'confidence': 0.75, 'targets': [], 'duration': '一分钟'},
+            )
+        self.assertFalse(any(a == 'set_group_ban' for a, _ in self.calls))
+        self.assertTrue(self.replies)
+        self.assertTrue(any('"clarify_reason": "low_confidence"' in msg for msg in cm.output))
 
 
 class MediaPathTests(unittest.TestCase):

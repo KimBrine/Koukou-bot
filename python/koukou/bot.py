@@ -87,7 +87,7 @@ class Bot:
                                      archive=getattr(self.summaries, 'archive', None), logger=logger)
         self.mbti_running = set()
         self.commands = CommandRegistry(config, plugins) if plugins else None
-        self.actions = Actions(config, onebot, self.commands, model) if self.commands and not official(config) else None
+        self.actions = Actions(config, onebot, self.commands, model, logger=logger) if self.commands and not official(config) else None
         self.settings, self.rand = settings if settings is not None else {}, rand
         if self.actions:
             self.actions.persona = lambda event:config.persona(self.settings.get(chat_key(event),{}).get('persona',''))
