@@ -26,9 +26,23 @@ def self_mute_consent(text, mentions, actor, bot_id):
     if any(str(member) not in {str(actor), str(bot_id)} for member in mentions):
         return False
     self_word = r'(?:我自己|我本人|本人|自己|本宝宝|本喵|我)'
-    return bool(re.search(r'(?:禁言|禁了|关进小黑屋|送进小黑屋)\s*'+self_word, text)
-                or re.search(self_word+r'\s*(?:想|要|申请|自愿|需要|想要)\s*(?:被禁言|进小黑屋)', text)
-                or re.search(r'让\s*'+self_word+r'\s*(?:禁言|进小黑屋)', text))
+    verb = r'(?:禁言|禁了|关进小黑屋|送进小黑屋)'
+    patterns = (
+        verb + r'\s*' + self_word,
+        self_word + r'\s*(?:想|要|申请|自愿|需要|想要)\s*(?:被禁言|进小黑屋)',
+        r'让\s*' + self_word + r'\s*(?:禁言|禁了|进小黑屋|关进小黑屋|送进小黑屋)',
+        r'(?:给|帮|替|把)\s*' + self_word + r'\s*' + verb,
+    )
+    if not any(re.search(pattern, text) for pattern in patterns):
+        return False
+    # 明确指向他人的说法不算自助申请：「给我禁言他」「帮我禁言12345」
+    if re.search(
+        r'(?:给|帮|替|把)\s*' + self_word + r'\s*' + verb
+        + r'\s*(?:一下\s*)?(?:他|她|它|这位|那位|这人|那人|别人|某人|\[@|@|\d{5,}(?!\s*(?:秒|分钟?|小时|钟头|天|日|周|星期|s(?:ec(?:onds?)?)?\b|m(?:in(?:utes?)?)?\b|h(?:ours?)?\b|d(?:ays?)?\b)))',
+        text, re.I,
+    ):
+        return False
+    return True
 
 
 class Actions:

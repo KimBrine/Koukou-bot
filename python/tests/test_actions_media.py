@@ -111,6 +111,38 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         await self.handle(self.event('禁言本喵一分钟',actor=12,mention=None),result)
         self.assertEqual(self.calls[-1][1]['duration'],60)
 
+    async def test_self_mute_preposition_word_order_and_third_party_guard(self):
+        await self.handle(
+            self.event('宝宝给我禁言五个小时', actor=12, mention=None),
+            {'intent': 'self_mute', 'targets': [], 'duration': '五个小时'},
+        )
+        self.assertEqual(self.calls[-1], ('set_group_ban', {'group_id': 100, 'user_id': 12, 'duration': 18000}))
+
+        for text, duration_expr, expected_seconds in [
+            ('给我禁言一分钟', '一分钟', 60),
+            ('替我禁言我五分钟', '五分钟', 300),
+            ('给我禁言18000秒', '18000秒', 18000),
+            ('让我进小黑屋一分钟', '一分钟', 60),
+        ]:
+            self.calls.clear()
+            await self.handle(
+                self.event(text, actor=12, mention=None),
+                {'intent': 'self_mute', 'targets': [], 'duration': duration_expr},
+            )
+            self.assertEqual(
+                self.calls,
+                [('set_group_ban', {'group_id': 100, 'user_id': 12, 'duration': expected_seconds})],
+                text,
+            )
+
+        for text in ['帮我把禁言开了', '给我禁言他', '给我禁言123456']:
+            self.calls.clear()
+            await self.handle(
+                self.event(text, actor=12, mention=None),
+                {'intent': 'self_mute', 'targets': [], 'duration': None},
+            )
+            self.assertFalse(self.calls, text)
+
     async def test_first_clarification_preserves_original_action_and_duration(self):
         await self.handle(self.event('把他禁言十分钟',mention=None),{'intent':'mute','targets':[],'duration':'十分钟'})
         await self.handle(self.event('这位',mention=12,at=False),{'intent':'mute','targets':[{'id':'12','evidence':'mention'}],'duration':None})
