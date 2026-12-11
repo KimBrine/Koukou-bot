@@ -204,11 +204,16 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
     async def test_console_can_disable_admin_only_and_official_channel_disables_feature(self):
         self.assertFalse(self.registry.get("banned-list").get("protected"))
         self.assertIsNone(self.registry.detect("/banned_list"))
-        self.assertIn("/shut_list（管理员）", self.registry.help(self.group_event()))
+        group_help = self.registry.help(self.group_event())
+        self.assertIn("/shut_list（管理员）", group_help)
+        self.assertIn("/禁言名单", group_help)
         self.assertNotIn("/shut_list", self.registry.help(self.private_event()))
 
         saved = self.registry.save_builtin({"id": "banned-list", "adminOnly": False})
         self.assertFalse(saved["adminOnly"])
+        open_help = self.registry.help(self.group_event())
+        self.assertIn("/shut_list", open_help)
+        self.assertNotIn("/shut_list（管理员）", open_help)
         await self.bot.handle(self.group_event(user_id=200000099))
         self.assertEqual(self.output, [("g200000002", "当前没有被禁言的成员。")])
         self.assertEqual(self.calls, [("get_group_shut_list", {"group_id": 200000002})])
