@@ -7,7 +7,7 @@ from .transport_policy import official, UNAVAILABLE_FEATURES, unavailable
 MAX_SUMUP_MESSAGES = 10000
 
 RESERVED = {"q", "help", "帮助", "指令", "命令", "py", "群总结", "群聊总结", "今日总结", "每日总结", "sumup",
-            "清除记忆", "清空记忆", "重置记忆", "id_check", "id_check_kick", "banned_list", "禁言名单", "发文件", "发链接", "点歌"}
+            "清除记忆", "清空记忆", "重置记忆", "id_check", "id_check_kick", "shut_list", "禁言名单", "发文件", "发链接", "点歌"}
 BUILTINS = [
     ("help", "指令帮助", "/help", "none"), ("question", "认真解题", "/Q 问题", "required"),
     ("owner-mute", "群管理禁言/解禁", "@机器人 禁言/解禁 指定成员 时长", "required"),
@@ -25,7 +25,7 @@ BUILTINS = [
     ("auto-plus-one", "自动 +1", "连续两条相同文字、emoji、QQ表情或混合消息", "none"),
     ("send-file", "发送文件", "/发文件 群/私聊 号码 服务器文件路径", "none"),
     ("send-link", "发送链接卡片", "/发链接 群/私聊 号码 网址 [标题]", "none"),
-    ("banned-list", "禁言名单", "/banned_list", "none"),
+    ("banned-list", "禁言名单", "/shut_list", "none"),
 ]
 MANAGEMENT = {"owner-mute", "self-mute", "whole-mute", "self-recall"}
 HELP_SECTIONS = [
@@ -197,7 +197,7 @@ class CommandRegistry:
         if re.fullmatch(r'\s*[/／]?\s*(?:群总结|群聊总结|今日总结|每日总结)\s*(?:d\s*)?\d{0,2}\s*[。！!~～]?\s*',text,re.I): return 'summary'
         if re.fullmatch(r'[/／]\s*(?:help|帮助|指令|命令)\s*[。！!~～.…]*',text,re.I): return 'help'
         if re.fullmatch(r'[/／]\s*(?:清除记忆|清空记忆|重置记忆)\s*(?:全部|all)?\s*[。！!~～.…]*',text,re.I): return 'clear-memory'
-        if re.fullmatch(r'\s*[/／]\s*(?:banned_list|禁言名单)(?:(?:\s+[\s\S]*)?|\s*[。！!~～.…]*)\s*', text, re.I): return 'banned-list'
+        if re.fullmatch(r'\s*[/／]\s*(?:shut_list|禁言名单)(?:(?:\s+[\s\S]*)?|\s*[。！!~～.…]*)\s*', text, re.I): return 'banned-list'
         if ID_CHECK_KICK_CMD_RE.fullmatch(text): return 'id-check-kick'
         if ID_CHECK_CMD_RE.fullmatch(text): return 'id-check'
         if re.match(r'[/／]Q(?:\s|$)',text,re.I): return 'question'

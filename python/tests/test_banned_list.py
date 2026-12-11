@@ -61,7 +61,7 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
 
         class FailModel:
             async def chat(self, *args, **kwargs):
-                raise AssertionError("/banned_list must not call model")
+                raise AssertionError("/shut_list must not call model")
 
         self.bot = Bot(self.config, Protocol(), self.memory, plugins=self.plugins, model=FailModel(), rand=lambda: 0)
         self.bot.commands = self.registry
@@ -71,7 +71,7 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.temp.cleanup()
 
-    def group_event(self, text="/banned_list", *, user_id=200000011, group_id=200000002, at=True):
+    def group_event(self, text="/shut_list", *, user_id=200000011, group_id=200000002, at=True):
         self.seq += 1
         message = [{"type": "text", "data": {"text": text}}]
         if at:
@@ -88,7 +88,7 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
         self.timeline.receive(event)
         return event
 
-    def private_event(self, text="/banned_list", *, user_id=200000011):
+    def private_event(self, text="/shut_list", *, user_id=200000011):
         self.seq += 1
         event = {
             "post_type": "message",
@@ -196,15 +196,16 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ignores_user_supplied_group_id_argument(self):
         self.shut_list = []
-        await self.bot.handle(self.group_event("/banned_list 999999999", user_id=200000011, group_id=200000002))
+        await self.bot.handle(self.group_event("/shut_list 999999999", user_id=200000011, group_id=200000002))
         self.assertEqual(self.calls, [("get_group_shut_list", {"group_id": 200000002})])
         self.assertFalse(any(params.get("group_id") == 999999999 for _, params in self.calls))
         self.assertFalse(any(action == "set_group_ban" for action, _ in self.calls))
 
     async def test_console_can_disable_admin_only_and_official_channel_disables_feature(self):
         self.assertFalse(self.registry.get("banned-list").get("protected"))
-        self.assertIn("/banned_list（管理员）", self.registry.help(self.group_event()))
-        self.assertNotIn("/banned_list", self.registry.help(self.private_event()))
+        self.assertIsNone(self.registry.detect("/banned_list"))
+        self.assertIn("/shut_list（管理员）", self.registry.help(self.group_event()))
+        self.assertNotIn("/shut_list", self.registry.help(self.private_event()))
 
         saved = self.registry.save_builtin({"id": "banned-list", "adminOnly": False})
         self.assertFalse(saved["adminOnly"])
@@ -213,7 +214,7 @@ class BannedListTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [("get_group_shut_list", {"group_id": 200000002})])
 
         self.assertIn("banned-list", UNAVAILABLE_FEATURES)
-        self.assertTrue(unsupported_request("/banned_list"))
+        self.assertTrue(unsupported_request("/shut_list"))
         official_config = Config(self.temp.name, environ={"QQ_TRANSPORT": "qq-official", "BOT_DATA_DIR": self.temp.name})
         official_registry = CommandRegistry(official_config, self.plugins)
         item = official_registry.get("banned-list")

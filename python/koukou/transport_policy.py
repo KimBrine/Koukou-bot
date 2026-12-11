@@ -51,7 +51,7 @@ def backend_metadata(config, transport=None):
 def unsupported_request(text):
     """Block explicit unsupported requests before semantic/model execution."""
     value = str(text).strip()
-    if re.match(r'[/／]\s*(?:群总结|群聊总结|今日总结|每日总结|id_check|banned_list|禁言名单|发文件|发链接)', value, re.I):
+    if re.match(r'[/／]\s*(?:群总结|群聊总结|今日总结|每日总结|id_check|shut_list|禁言名单|发文件|发链接)', value, re.I):
         return True
     return bool(re.match(r'(?:请|麻烦|帮我|帮忙|能不能|可以|来|给我|把|将|再|一下|\s)*'
                          r'(?:禁言|解禁|全员禁言|开启全员|关闭全员|拍一拍|戳一戳|撤回|点歌|总结(?:一下)?群)', value))

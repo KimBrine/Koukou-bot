@@ -1,4 +1,4 @@
-"""Read-only /banned_list query backed by OneBot get_group_shut_list."""
+"""Read-only /shut_list query backed by OneBot get_group_shut_list."""
 from datetime import datetime
 import math
 import re
