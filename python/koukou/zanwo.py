@@ -1,0 +1,173 @@
+"""Sender-only OneBot profile likes. Never retry an ambiguous write."""
+import asyncio
+from datetime import datetime
+import re
+import time
+
+from .forward_records import CHINA
+
+
+DEFAULT_REPLIES = (
+    '给你点了 {count} 个赞，收好啦！',
+    '叮！你的资料卡多了 {count} 个赞～',
+    '刚去你主页逛了一圈，留下了 {count} 个赞。',
+    '点好啦，这 {count} 个赞都是给你的！',
+)
+
+
+def success_lines(data_dir):
+    """Keep instance-specific lines outside the public package, just like poke replies."""
+    path = data_dir / 'zanwo-replies.txt'
+    try:
+        lines = path.read_text(encoding='utf-8-sig').splitlines()
+    except (OSError, UnicodeError):
+        return DEFAULT_REPLIES
+    return [s.strip() for s in lines if s.strip() and not s.lstrip().startswith('#')] or DEFAULT_REPLIES
+
+
+def _today_count(profile):
+    info = profile.get('favoriteInfo', profile.get('favorite_info', profile))
+    if isinstance(info, dict):
+        value = info.get('today_count', info.get('todayCount'))
+        if re.fullmatch(r'[0-9]{1,10}', str(value)):
+            return int(value)
+    return None
+
+
+def _svip(info, user_id):
+    if not isinstance(info, dict):
+        return None
+    if any(str(info[k]) != str(user_id) for k in ('target_uin', 'user_id', 'uin') if k in info):
+        return None
+    # QQ level and group level are not subscription tiers.
+    for key in ('is_svip', 'isSvip', 'isSVIP', 'is_super_vip'):
+        value = str(info.get(key, '')).lower()
+        if value in ('true', '1'):
+            return True
+        if value in ('false', '0'):
+            return False
+    if str(info.get('vip_type', '')).upper() in ('SVIP', 'SSVIP'):
+        return True
+    return None
+
+
+def _failure(error):
+    # Do not forward raw protocol errors (they may include identifiers or credentials).
+    if isinstance(error, TimeoutError) or getattr(error, 'outcome_unknown', False):
+        return '未收到确认，结果未知'
+    detail = str(error)
+    if re.search(r'风控|频繁|限制|上限|risk|limit|frequent', detail, re.I):
+        return 'QQ 限制了请求或已达上限'
+    if re.search(r'好友|权限|拒绝|forbidden', detail, re.I):
+        return '好友关系或权限受限'
+    if re.search(r'(?:target|user|uid).*not found|用户不存在', detail, re.I):
+        return '未找到发送者的资料卡'
+    if re.search(r'1404|未实现|不支持|action not found|unsupported', detail, re.I):
+        return '当前协议端不支持此操作'
+    return 'QQ 接口请求失败'
+
+
+class Zanwo:
+    def __init__(self, config, onebot, *, pause=asyncio.sleep, clock=time.monotonic):
+        self.config, self.onebot = config, onebot
+        self.pause, self.clock = pause, clock
+        self.cooldowns = {}
+        self.confirmed = {}
+        self.day = None
+        self.send_lock = asyncio.Lock()
+        self.last_send = None
+
+    async def _limit(self, event, user_id, profile):
+        svip = _svip(event.get('sender'), user_id)
+        if svip is None:
+            svip = _svip(profile, user_id)
+        if svip is None:
+            params = {'user_id': user_id}
+            if self.config.get('ONEBOT_IMPLEMENTATION', '').lower() == 'snowluma':
+                action = '_get_friend_dress'
+            elif event.get('group_id'):
+                action = 'get_group_member_info'
+                params['group_id'] = int(event['group_id'])
+            else:
+                action = 'get_stranger_info'
+            try:
+                member = await self.onebot.api(action, params)
+            except Exception:
+                member = None
+            if action != '_get_friend_dress' or (
+                isinstance(member, dict) and str(member.get('target_uin')) == str(user_id)
+            ):
+                svip = _svip(member, user_id)
+        # SVIP 无法判定时按普通上限。
+        key, default = ('ZANWO_SVIP_LIMIT', 20) if svip else ('ZANWO_LIMIT', 10)
+        limit = str(self.config.get(key, default)).strip()
+        return int(limit) if re.fullmatch(r'[1-9][0-9]{0,3}', limit) else default
+
+    async def run(self, event, *, current=lambda: True):
+        """Return a positive count on success, a notice on refusal/failure, or None if cancelled."""
+        raw = str(event.get('user_id', ''))
+        if not re.fullmatch(r'[1-9][0-9]{0,14}', raw) or raw == str(self.onebot.self_id):
+            return '无法确认发送者，未点赞。'
+        user_id = int(raw)
+        if not current():
+            return
+        # Reserve before the first await, across groups and private chats.
+        now = self.clock()
+        self.cooldowns = {u: t for u, t in self.cooldowns.items() if t > now}
+        if user_id in self.cooldowns:
+            return '等会儿再赞'
+        self.cooldowns[user_id] = float('inf')
+        try:
+            return await self._top_up(event, user_id, current)
+        finally:
+            self.cooldowns[user_id] = self.clock() + 600
+
+    async def _top_up(self, event, user_id, current):
+        day = datetime.now(CHINA).date()
+        if day != self.day:
+            self.day = day
+            self.confirmed.clear()
+        try:
+            profile = await self.onebot.api('get_profile_like', {'user_id': user_id})
+        except Exception as exc:
+            return f'查询今日点赞数失败，未点赞。{_failure(exc)}。'
+        if not current():
+            return
+        if not isinstance(profile, dict) or any(
+            str(profile[key]) != str(user_id) for key in ('user_id', 'target_uin', 'uin') if key in profile
+        ):
+            return '无法核对资料卡，未点赞。'
+        count = _today_count(profile)
+        if count is None:
+            return '无法读取今日已赞数，未点赞。'
+        limit = await self._limit(event, user_id, profile)
+        # A delayed counter must not cause another batch after cooldown.
+        count = max(count, self.confirmed.get(user_id, 0))
+        remaining = min(20, limit - count)
+        if remaining <= 0:
+            return '今天已经赞满啦'
+        for sent in range(remaining):
+            async with self.send_lock:
+                if self.last_send is not None:
+                    elapsed = self.clock() - self.last_send
+                    if elapsed < 0.5:
+                        await self.pause(max(0.5, 0.75 - elapsed))
+                if not current():
+                    return
+                if datetime.now(CHINA).date() != day:
+                    return f'已跨日，停止点赞。本次已确认 {sent} 个赞。'
+                try:
+                    # OneBot.api raises on nonzero retcode. SnowLuma returns null on success.
+                    result = await self.onebot.api('send_like', {'user_id': user_id, 'times': 1})
+                    if result is False or isinstance(result, dict) and (
+                        result.get('success') is False or result.get('retcode', 0) != 0
+                        or result.get('status') in ('failed', 'error')
+                    ):
+                        raise ValueError(result.get('message', '') if result else '')
+                except Exception as exc:
+                    return f'点赞失败，{_failure(exc)}。本次已确认 {sent} 个赞，已停止。'
+                finally:
+                    self.last_send = self.clock()
+                if self.day == day:
+                    self.confirmed[user_id] = count + sent + 1
+        return remaining

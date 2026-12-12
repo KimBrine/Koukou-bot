@@ -12,7 +12,7 @@ from .messages import chat_key, parse_message, quiet_hour, repeat_fingerprint, r
 from .models import clean_reply, ModelError
 from .plugins import decode_result
 from .policy import decide_reply
-from .commands import CommandRegistry, MAX_SUMUP_MESSAGES, split_request
+from .commands import CommandRegistry, MAX_SUMUP_MESSAGES, ZANWO_RE, split_request
 from .actions import Actions
 from .media import MediaDelivery, DeliveryUncertain
 from .sessions import Sessions
@@ -31,6 +31,7 @@ from .observability import ReplyLog
 from .file_commands import FileCommands, parse_file_command
 from .id_check import IdCheck, ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
 from .banned_list import BannedList
+from .zanwo import Zanwo, success_lines as zanwo_lines
 from .forward_records import CHINA, expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
 from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
@@ -125,6 +126,8 @@ class Bot:
         self.id_check = IdCheck(config, onebot, self.commands, can_send=lambda key: not self.quiet(key) and self.settings.get(key,{}).get('enabled') is not False and (not key.startswith('g') or int(key[1:]) not in config.ids('MUTED_GROUPS')))
         self.file_commands = FileCommands(config, onebot, self.commands, self.media, self.settings)
         self.banned_list = BannedList(config, onebot)
+        self.zanwo = Zanwo(config, onebot, pause=pause)
+        self.last_zanwo_line = None
 
     def quiet(self, key):
         settings = self.settings.get(key, {})
@@ -514,10 +517,12 @@ class Bot:
             self.summaries.archive.capture(event, parsed)
         if self.sessions:
             self.sessions.prepare(key)
-        followup = self.actions.reserve(event) if self.actions and not self.quiet(key) else None
+        # A direct /zanwo never becomes a moderation follow-up, watch trigger or chat prompt.
+        zanwo = ZANWO_RE.fullmatch(parsed.text)
+        followup = self.actions.reserve(event) if not zanwo and self.actions and not self.quiet(key) else None
         private = key.startswith("p")
         tracked = self.private_allowed(event["user_id"]) if private else int(event["group_id"]) in self.config.ids("WHITELIST_GROUPS") | self.config.ids("SUMMARY_GROUPS")
-        captured = tracked and parsed.text and self.config.enabled('CONTEXT_REMEMBER_ALL')
+        captured = not zanwo and tracked and parsed.text and self.config.enabled('CONTEXT_REMEMBER_ALL')
         if captured:
             sender = event.get("sender", {})
             evicted = self.memory.push(key, "user", parsed.text, time=float(event.get("time", time.time()))*1000,
@@ -535,6 +540,10 @@ class Bot:
         revision = self.revision(key)
         if not self.current(event, revision):
             self.repeats.pop(key, None)
+            return
+        if zanwo:
+            self.repeats.pop(key, None)
+            await self.respond_zanwo(event, revision)
             return
         if not official(self.config):
             self.watch.note(event,parsed,history=arrival_history)
@@ -854,6 +863,43 @@ class Bot:
                                 await self.send(event, piece, revision)
         finally:
             self.mbti_running.discard(group)
+
+    async def respond_zanwo(self, event, revision):
+        if not self.chat_active(event, revision):
+            return
+        if official(self.config):
+            if not event.get('group_id') or event.get('_official_directed'):
+                await self.send(event, unavailable('zanwo'), revision)
+            return
+        policy = self.commands.get('zanwo') if self.commands else None
+        if policy and not policy['enabled']:
+            return
+        if not event.get('group_id') and (not policy or policy['scope'] in {'group', 'groups'}):
+            await self.send(event, '请在群里直接发送 /zanwo，无需 @ 机器人。', revision)
+            return
+
+        def active():
+            return self.chat_active(event, revision) and (not self.commands or (
+                self.commands.get('zanwo') == policy and self.commands.allowed(policy, event)))
+
+        result = await self.zanwo.run(event, current=active)
+        if result is None or not active():
+            return
+        if isinstance(result, str):
+            await self.send(event, result, revision)
+            return
+        key = chat_key(event)
+        scope = ['zanwo', self.onebot.self_id, key,
+                 self.settings.get(key, {}).get('persona') or self.config.get('ACTIVE_PERSONA')]
+        lines = zanwo_lines(self.config.data_dir)
+        if self.config.enabled('FIXED_REPLY_VARIATION_ENABLED', False):
+            line = self.behavior.fixed.choose(lines, scope, rand=self.rand)
+        else:
+            choices = [s for s in lines if s != self.last_zanwo_line] or lines
+            line = choices[min(len(choices) - 1, int(self.rand() * len(choices)))]
+        if await self.send(event, line.replace('{count}', str(result)), revision):
+            self.last_zanwo_line = line
+            self.behavior.fixed.record(scope, line)
 
     async def respond_count_summary(self, event, args, revision):
         allowed = self.commands.allowed(self.commands.get('summary'), event) if self.commands else True

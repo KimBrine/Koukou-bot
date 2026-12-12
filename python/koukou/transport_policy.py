@@ -8,7 +8,7 @@ CAPABILITIES = dict(text=True, image=True, ownRecall=True, file=False,
                     poke=False, proactive=False)
 UNAVAILABLE_FEATURES = {'owner-mute', 'self-mute', 'whole-mute', 'self-recall',
                         'request-poke', 'poke', 'music', 'summary', 'id-check',
-                        'id-check-kick', 'banned-list', 'auto-plus-one', 'send-file', 'send-link'}
+                        'id-check-kick', 'banned-list', 'zanwo', 'auto-plus-one', 'send-file', 'send-link'}
 UNAVAILABLE_ACTIONS = {'summary', 'send-morning-greetings', 'daily-ping', 'poke-target',
                        'id-check', 'id-check-kick', 'watch-target', 'restart-napcat',
                        'qq-login-qrcode', 'qq-switch-account', 'qq-logout', 'check-poke',

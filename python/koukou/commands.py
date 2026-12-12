@@ -6,9 +6,10 @@ from .summary_window import SUMMARY_COMMAND_RE, parse_summary_window
 from .transport_policy import official, UNAVAILABLE_FEATURES, unavailable
 
 MAX_SUMUP_MESSAGES = 10000
+ZANWO_RE = re.compile(r"\s*[/／]\s*zanwo\s*[。.!！?？~～…，,、；;：:]*\s*", re.I)
 
 RESERVED = {"q", "help", "帮助", "指令", "命令", "py", "群总结", "群聊总结", "今日总结", "每日总结", "sumup",
-            "清除记忆", "清空记忆", "重置记忆", "id_check", "id_check_kick", "shut_list", "禁言名单", "发文件", "发链接", "点歌"}
+            "清除记忆", "清空记忆", "重置记忆", "id_check", "id_check_kick", "shut_list", "禁言名单", "发文件", "发链接", "点歌", "zanwo"}
 BUILTINS = [
     ("help", "指令帮助", "/help", "none"), ("question", "认真解题", "/Q 问题", "required"),
     ("owner-mute", "群管理禁言/解禁", "@机器人 禁言/解禁 指定成员 时长", "required"),
@@ -27,15 +28,17 @@ BUILTINS = [
     ("send-file", "发送文件", "/发文件 群/私聊 号码 服务器文件路径", "none"),
     ("send-link", "发送链接卡片", "/发链接 群/私聊 号码 网址 [标题]", "none"),
     ("banned-list", "禁言名单", "/shut_list", "none"),
+    ("zanwo", "资料卡点赞", "/zanwo", "none"),
 ]
 MANAGEMENT = {"owner-mute", "self-mute", "whole-mute", "self-recall"}
 HELP_SECTIONS = [
     ("常用", {"help", "question", "summary", "clear-memory"}),
     ("群管理", set(MANAGEMENT) | {"banned-list"}),
-    ("群内互动", {"poke", "request-poke", "music", "request-sticker"}),
+    ("群内互动", {"poke", "request-poke", "music", "request-sticker", "zanwo"}),
     ("核对与发送", {"id-check", "id-check-kick", "send-file", "send-link"}),
 ]
 HELP_NOTES = {
+    "zanwo": "无需 @ 机器人，给发送者本人的资料卡点赞至当天上限，每人冷却 10 分钟",
     "help": "查看当前会话可用的指令",
     "question": "认真解题；可引用图片一起提问",
     "summary": "手动生成群总结：纯数字=最近 N 个自然日（回滚到第 N 天 0 点）；带单位（3d/3d3h/2h18min）=从现在精确回滚，标题带实际时间段。最多 30 天。",
@@ -145,6 +148,8 @@ class CommandRegistry:
                 item.update({'enabled':False,'adminOnly':True,**settings.get(id,{})})
             if id == 'banned-list':
                 item.update({'enabled': True, 'scope': 'groups', 'adminOnly': True, **settings.get(id, {})})
+            if id == 'zanwo':
+                item.update({'enabled': True, 'scope': 'groups', **settings.get(id, {})})
             # Permission category is an implementation property, never imported from configuration.
             item.update(id=id, management=id in MANAGEMENT, whitelistOnly=id == "request-poke")
             if id == 'clear-memory':
@@ -195,6 +200,8 @@ class CommandRegistry:
 
     def detect(self, text):
         from .id_check import ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
+        if ZANWO_RE.fullmatch(text):
+            return 'zanwo'
         summary_match = SUMMARY_COMMAND_RE.fullmatch(text)
         if summary_match:
             if not summary_match[1]:
@@ -329,4 +336,4 @@ class CommandRegistry:
         if not blocks:
             return '当前会话没有可用指令。'
         return ("📋 当前会话可用指令\n\n" + '\n\n'.join(blocks) +
-                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；静默时段和概率触发规则仍然生效。/群总结 按时间（3=3天），/sumup 按条数（3=最近3条）。")
+                "\n\n群聊请先 @机器人，标注无需 @ 的指令除外。带「管理员」的指令需要机器人管理员。静默时段和概率触发规则仍然生效。/群总结 按时间（3=3天），/sumup 按条数（3=最近3条）。")
