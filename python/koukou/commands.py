@@ -2,6 +2,7 @@
 import re
 import unicodedata
 from .state import read_json, write_json
+from .summary_window import SUMMARY_COMMAND_RE, parse_summary_window
 from .transport_policy import official, UNAVAILABLE_FEATURES, unavailable
 
 MAX_SUMUP_MESSAGES = 10000
@@ -18,7 +19,7 @@ BUILTINS = [
     ("poke", "拍机器人回应", "拍机器人头像", "optional"),
     ("music", "点歌音乐名片", "点歌 歌名 歌手 / 歌曲ID / 完整歌曲链接", "required"),
     ("request-sticker", "请求表情包", "@机器人 给我发张表情包（私聊可直接说）", "required"),
-    ("summary", "群总结（手动）", "/群总结 [天数]", "required"),
+    ("summary", "群总结（手动）", "/群总结 [时长]", "required"),
     ("clear-memory", "清除记忆", "/清除记忆 [全部]", "none"),
     ("id-check", "群名片核对", "/id_check", "none"),
     ("id-check-kick", "按核对结果移出成员", "/id_check_kick", "none"),
@@ -37,7 +38,7 @@ HELP_SECTIONS = [
 HELP_NOTES = {
     "help": "查看当前会话可用的指令",
     "question": "认真解题；可引用图片一起提问",
-    "summary": "手动生成群总结，可指定天数",
+    "summary": "手动生成群总结，可指定最近时长：3=3天、3d3h、2h18min，最多30天",
     "clear-memory": "清除本群或本会话的记忆，可加“全部”",
     "owner-mute": "管理员禁言/解禁指定成员",
     "self-mute": "自助禁言，仅影响自己",
@@ -194,7 +195,15 @@ class CommandRegistry:
 
     def detect(self, text):
         from .id_check import ID_CHECK_CMD_RE, ID_CHECK_KICK_CMD_RE
-        if re.fullmatch(r'\s*[/／]?\s*(?:群总结|群聊总结|今日总结|每日总结)\s*(?:d\s*)?\d{0,2}\s*[。！!~～]?\s*',text,re.I): return 'summary'
+        summary_match = SUMMARY_COMMAND_RE.fullmatch(text)
+        if summary_match:
+            if not summary_match[1]:
+                return 'summary'
+            try:
+                parse_summary_window(summary_match[1])
+                return 'summary'
+            except ValueError:
+                pass
         if re.fullmatch(r'[/／]\s*(?:help|帮助|指令|命令)\s*[。！!~～.…]*',text,re.I): return 'help'
         if re.fullmatch(r'[/／]\s*(?:清除记忆|清空记忆|重置记忆)\s*(?:全部|all)?\s*[。！!~～.…]*',text,re.I): return 'clear-memory'
         if re.fullmatch(r'\s*[/／]\s*(?:shut_list|禁言名单)(?:(?:\s+[\s\S]*)?|\s*[。！!~～.…]*)\s*', text, re.I): return 'banned-list'
@@ -299,7 +308,7 @@ class CommandRegistry:
             section = next((title for title, ids in HELP_SECTIONS if item.get('id') in ids), '更多')
             trigger = item['trigger']
             if item.get('id') == 'summary' and group:
-                trigger += '\n   /sumup [消息数] — 按指定条数总结'
+                trigger += '\n   /sumup [消息数] — 按指定条数总结（3=最近3条）'
             badge = ''
             if item.get('adminOnly'):
                 badge += '（管理员）'
@@ -320,4 +329,4 @@ class CommandRegistry:
         if not blocks:
             return '当前会话没有可用指令。'
         return ("📋 当前会话可用指令\n\n" + '\n\n'.join(blocks) +
-                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；静默时段和概率触发规则仍然生效。")
+                "\n\n群聊请先 @机器人；带「管理员」的指令需要机器人管理员；静默时段和概率触发规则仍然生效。/群总结 按时间（3=3天），/sumup 按条数（3=最近3条）。")

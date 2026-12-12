@@ -59,10 +59,20 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
         group_help = self.registry.help(self.event())
         self.assertNotIn('（机器人管理员/群主/群管理员）', group_help)
         self.assertNotIn('群总结和 /sumup 另允许群主/群管理员', group_help)
-        self.assertNotIn('/群总结 [天数]（管理员）', group_help)
-        self.assertIn('/群总结 [天数]', group_help)
-        self.assertIn('/sumup [消息数] — 按指定条数总结', group_help)
+        self.assertNotIn('/群总结 [天数]', group_help)
+        self.assertIn('/群总结 [时长]', group_help)
+        self.assertIn('3=3天', group_help)
+        self.assertIn('3=最近3条', group_help)
+        self.assertIn('/sumup [消息数] — 按指定条数总结（3=最近3条）', group_help)
         self.assertIn('/清除记忆 [全部]（管理员）', group_help)
+
+    def test_detect_summary_window_syntax(self):
+        self.assertEqual(self.registry.detect('/群总结'), 'summary')
+        self.assertEqual(self.registry.detect('/群总结 3d3h'), 'summary')
+        self.assertEqual(self.registry.detect('/群总结 2h 18min'), 'summary')
+        self.assertEqual(self.registry.detect('今日总结 30分钟！'), 'summary')
+        self.assertIsNone(self.registry.detect('/群总结 3x'))
+        self.assertIsNone(self.registry.detect('/群总结 3 4h'))
 
     async def test_ordinary_member_can_run_summary_while_other_admin_commands_stay_restricted(self):
         write_json(self.config.data_dir / 'command-center.json', {

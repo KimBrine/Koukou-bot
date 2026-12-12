@@ -18,6 +18,7 @@ from .summary_names import build_name_index, replace_topic_references, resolve_s
 from .summary_references import prepare_references
 from .summary_jobs import SummaryDeadline, SummarySendUncertain, ambiguous_send, receipt_id
 from .summary_schedule import SummarySchedule, china_date, china_day
+from .summary_window import MAX_SUMMARY_MINUTES, format_summary_window
 
 PROMPT = json.loads(Path(__file__).with_name('summary_prompt.json').read_text(encoding='utf-8'))['text']
 
@@ -53,11 +54,12 @@ def report_blocks(start, end, stats, text, records, statistics=False, name_index
     return blocks
 
 
-def build_prompt(config, days, label, stats, profile, *, persona_name=None, partial=False, count_mode=False):
+def build_prompt(config, days, label, stats, profile, *, persona_name=None, partial=False, count_mode=False, window_label=None):
     limit = len(stats['users']) if config.enabled('SUMMARY_UNRESTRICTED', True) else max(3, min(50, int(config.number('SUMMARY_USER_ROWS', 20))))
     user_table = '\n'.join(f"- {u['name']}（QQ {u['userId']}）：发言 {u['count']} 条｜平均 {u['avgChars']:g} 字｜表情占比 {u['emojiRatio']:g}｜回复比例 {u['replyRatio']:g}" for u in stats['users'][:limit])
     guide = format_content_guide(profile)
     scope = ('请求之前最近 ' + str(stats['total']) + ' 条消息所覆盖的范围' if count_mode
+             else f'最近 {window_label}' if window_label
              else '今天' if days == 1 else f'最近 {days} 天')
     values = {'botName': config.get('BOT_NAME', 'Koukou'), 'dateLabel': label, 'userTable': user_table, 'contentGuide': guide, 'scope': scope, **stats}
     prompt = re.sub(r'\{\{(\w+)\}\}', lambda match: str(values[match[1]]), PROMPT)
@@ -123,9 +125,13 @@ class SummaryService:
         return sorted(self.config.ids('SUMMARY_GROUPS') or self.config.ids('WHITELIST_GROUPS'))
 
     def trigger(self, groups=None, days=1, dry_run=False, statistics=False, *,
-                message_count=None, anchor_message_id=None, anchor_time=None):
+                message_count=None, anchor_message_id=None, anchor_time=None, window_minutes=None):
         if self.stopped:
             raise ValueError('群总结服务已关闭')
+        if window_minutes is not None:
+            if type(window_minutes) is not int or not 1 <= window_minutes <= MAX_SUMMARY_MINUTES:
+                raise ValueError('总结时长必须是 1 分钟到 30 天')
+            days = max(1, math.ceil(window_minutes / 1440))
         groups = self.groups() if groups is None else list(groups)
         count_request = None
         if message_count is not None:
@@ -150,7 +156,7 @@ class SummaryService:
             group = int(group)
             if group in self.running:
                 busy.append(group); continue
-            job = self.progress.start(group, days=max(1, min(30, int(days))))
+            job = self.progress.start(group, days=max(1, min(30, int(days))), window_minutes=window_minutes)
             self.running.add(group)
             task = asyncio.create_task(self.run(group, job, dry_run, statistics, count_request=count_request))
             self.tasks.add(task); task.add_done_callback(self.tasks.discard)
@@ -184,10 +190,15 @@ class SummaryService:
             async with self.generate_lock:
                 deadline = SummaryDeadline(self.config)
                 days = job['days']
+                window_minutes = job.get('window_minutes')
                 requested_count = None
                 history_gap = False
                 if count_request is None:
-                    records, start_key, end_key, partial = await self.read_day_records(group, days, deadline, active)
+                    if window_minutes is not None:
+                        days = max(1, math.ceil(window_minutes / 1440))
+                        records, start_key, end_key, partial = await self.read_window_records(group, window_minutes, deadline, active)
+                    else:
+                        records, start_key, end_key, partial = await self.read_day_records(group, days, deadline, active)
                     if records is None:
                         update('history', '历史记录未确认完整，本次没有发布报告。', 'failed'); return
                 else:
@@ -229,9 +240,10 @@ class SummaryService:
                         raise ValueError('总结模型未配置')
                     transcript = render_lines(records, days, profile['unrestricted'] or count_request is not None)
                     persona_name = self.settings.get(key, {}).get('persona') or self.config.get('ACTIVE_PERSONA')
+                    window_label = format_summary_window(window_minutes) if window_minutes is not None else None
                     prompt = build_prompt(self.config, days, start_key if start_key == end_key else start_key+' ~ '+end_key,
                                           stats, profile, persona_name=persona_name if self.snowluma else None, partial=partial,
-                                          count_mode=count_request is not None)
+                                          count_mode=count_request is not None, window_label=window_label)
                     try:
                         update('references', f"已读取 {len(source_records)} 条消息，正在整理相关聊天记录及图片")
                         references = await deadline.wait(prepare_references(source_records, self.onebot, vision_model=self.vision_model,
@@ -348,15 +360,10 @@ class SummaryService:
                 self.last_send_finished = self.now()
             self.running.discard(group)
 
-    async def read_day_records(self, group, days, deadline, active):
-        end = int(self.now())
-        end_date = china_date(end)
-        start_date = end_date.replace(hour=0, minute=0, second=0, microsecond=0)-timedelta(days=days-1)
-        start = int(start_date.timestamp())
-        start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
-        captured = self.archive.read(group, [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(days)])
+    async def _read_range_records(self, group, start, end, start_key, end_key, days_list, count, deadline, active):
+        captured = self.archive.read(group, days_list)
         session = self.onebot.timeline.session if self.snowluma else None
-        history = await deadline.wait(self.history.backfill(group, start, end, count=days*300))
+        history = await deadline.wait(self.history.backfill(group, start, end, count=count))
         observed = list(history['records'])
         if self.snowluma:
             for _ in range(2):
@@ -365,7 +372,7 @@ class SummaryService:
                 await deadline.wait(self.pause(8))
                 if not active() or self.onebot.timeline.session != session:
                     raise ValueError('历史读取期间账号或连接变化，未发送报告')
-                history = await deadline.wait(self.history.backfill(group, start, end, count=days*300))
+                history = await deadline.wait(self.history.backfill(group, start, end, count=count))
                 observed.extend(history['records'])
             if self.onebot.timeline.session != session:
                 raise ValueError('历史读取期间账号或连接变化，未发送报告')
@@ -374,6 +381,31 @@ class SummaryService:
             return None, start_key, end_key, partial
         records = merge_records(observed if partial else history['records'], captured, start, end)
         return records, start_key, end_key, partial
+
+    async def read_day_records(self, group, days, deadline, active):
+        end = int(self.now())
+        end_date = china_date(end)
+        start_date = end_date.replace(hour=0, minute=0, second=0, microsecond=0)-timedelta(days=days-1)
+        start = int(start_date.timestamp())
+        start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
+        days_list = [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(days)]
+        return await self._read_range_records(group, start, end, start_key, end_key, days_list, days*300, deadline, active)
+
+    async def read_window_records(self, group, window_minutes, deadline, active):
+        end = int(self.now())
+        start = end - window_minutes * 60
+        start_date = china_date(start)
+        end_date = china_date(end)
+        start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
+        days_list = []
+        current_day = start_date.date()
+        end_day = end_date.date()
+        while current_day <= end_day:
+            days_list.append(current_day.strftime('%Y-%m-%d'))
+            current_day += timedelta(days=1)
+        days = max(1, math.ceil(window_minutes / 1440))
+        count = max(300, min(10000, days * 300))
+        return await self._read_range_records(group, start, end, start_key, end_key, days_list, count, deadline, active)
 
 
 def split_report_text(text, limit=1800):

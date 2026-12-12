@@ -60,8 +60,8 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         event['user_id'] = 200000099
         event['sender'] = {'role': 'owner'}
         await self.bot.handle(event)
-        self.assertEqual(len(self.summary_jobs), 1)
-        self.assertIn('已提交群总结任务', self.output[-1])
+        self.assertEqual(self.summary_jobs, [([event['group_id']], {'window_minutes': 1440})])
+        self.assertIn('已提交最近 1 天 的群总结任务', self.output[-1])
 
     async def test_ordinary_member_can_submit_sumup(self):
         for msg_id, extra_sender in [(1, {'role': 'member'}), (2, None)]:
@@ -80,9 +80,40 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         event['user_id'] = 200000099
         event['sender'] = {'role': 'member'}
         await self.bot.handle(event)
-        self.assertEqual(len(self.summary_jobs), 1)
-        self.assertIn('已提交群总结任务', self.output[-1])
+        self.assertEqual(self.summary_jobs, [([event['group_id']], {'window_minutes': 1440})])
+        self.assertIn('已提交最近 1 天 的群总结任务', self.output[-1])
         self.assertNotIn('需要管理员权限', self.output[-1])
+
+    async def test_summary_command_parses_day_hour_minute_windows_and_keeps_sumup_count(self):
+        cases = [
+            ('/群总结 3', 4320, '最近 3 天'),
+            ('/群总结 2h 18min', 138, '2 小时 18 分钟'),
+            ('/群总结 3d3h', 4500, '3 天 3 小时'),
+            ('/群总结 2d28h', 4560, '3 天 4 小时'),
+        ]
+        for idx, (cmd, expected_minutes, expected_text) in enumerate(cases, 10):
+            event = self.addressed(cmd, id=idx)
+            await self.bot.handle(event)
+            self.assertEqual(self.summary_jobs[-1], ([event['group_id']], {'window_minutes': expected_minutes}))
+            self.assertIn(expected_text, self.output[-1])
+
+        before = len(self.summary_jobs)
+        await self.bot.handle(self.addressed('/群总结 3x', id=20))
+        self.assertEqual(len(self.summary_jobs), before)
+        self.assertIn('时间格式应为 3、3d、3d3h、2h18min 这样的写法，最多 30 天', self.output[-1])
+
+        count_event = self.addressed('/sumup 3', id=21)
+        await self.bot.handle(count_event)
+        self.assertEqual(
+            self.summary_jobs[-1],
+            ([count_event['group_id']], {'message_count': 3, 'anchor_message_id': 21, 'anchor_time': count_event['time']}),
+        )
+        self.assertIn('最近 3 条消息', self.output[-1])
+
+        group_help = self.bot.commands.help(self.event())
+        self.assertIn('/群总结 [时长]', group_help)
+        self.assertIn('3=3天', group_help)
+        self.assertIn('3=最近3条', group_help)
 
     async def test_checks_permission_before_parse_and_reports_invalid_count(self):
         self.bot.commands.save_builtin({'id': 'summary', 'enabled': False})

@@ -206,11 +206,13 @@ class SummaryProgress:
     def get(self, group):
         return copy.deepcopy(self.items.get(str(group), {'groupId': int(group), 'status': 'idle', 'stage': 'idle', 'message': '', 'jobId': '', 'updatedAt': 0}))
 
-    def start(self, group, days=1, scheduled=False):
+    def start(self, group, days=1, scheduled=False, window_minutes=None):
         item = self.get(group)
         if item['status'] == 'generating':
             return item
         item = {'groupId': int(group), 'jobId': str(uuid.uuid4()), 'status': 'generating', 'stage': 'history', 'message': '正在读取聊天记录', 'days': days, 'scheduled': scheduled, 'startedAt': self.now(), 'updatedAt': self.now(), 'finishedAt': 0}
+        if window_minutes is not None:
+            item['window_minutes'] = window_minutes
         self.items[str(group)] = item; self.save()
         return copy.deepcopy(item)
 

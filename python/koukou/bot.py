@@ -35,6 +35,7 @@ from .forward_records import CHINA, expand_forward_records
 from .event_recall import EventRecall, wants_event_recall
 from .member_mbti import MemberMbti, request_target as mbti_request_target, semantic_target as mbti_semantic_target
 from .summary_jobs import ambiguous_send
+from .summary_window import SUMMARY_COMMAND_RE, format_summary_window, parse_summary_window
 from .vision import read_local_profile, VISION_DESCRIBE_PROMPT, QUESTION_VISION_PROMPT, VISION_DESCRIBE_ASK, sanitize_image_description, build_image_context_note
 from .question_mode import has_question_marker, is_question_mode, HINT as QUESTION_HINT
 from .transport_policy import official, unsupported_request, unavailable
@@ -643,7 +644,7 @@ class Bot:
                         break
                 return
         if direct:
-            summary_request = re.fullmatch(r'\s*[/／]?\s*(?:群总结|群聊总结|今日总结|每日总结)\s*(?:d\s*)?(\d{1,2})?\s*[。！!~～]?\s*', parsed.text,re.I)
+            summary_request = SUMMARY_COMMAND_RE.fullmatch(parsed.text)
             clear_request = re.fullmatch(r'[/／]\s*(?:清除记忆|清空记忆|重置记忆)\s*(全部|all)?\s*[。！!~～.…]*', parsed.text,re.I)
             if summary_request or clear_request:
                 feature = 'summary' if summary_request else 'clear-memory'
@@ -659,8 +660,17 @@ class Bot:
                 if summary_request:
                     if private or not self.summaries:
                         await self.send(event, '请在要总结的群里@我，或使用控制台群总结入口。', revision); return
-                    self.summaries.trigger([event['group_id']], days=int(summary_request[1] or 1))
-                    await self.send(event, '已提交群总结任务，可以在控制台查看进度。', revision); return
+                    arg = summary_request[1]
+                    if not arg:
+                        minutes = 1440
+                    else:
+                        try:
+                            parsed_minutes = parse_summary_window(arg)
+                        except ValueError:
+                            await self.send(event, '时间格式应为 3、3d、3d3h、2h18min 这样的写法，最多 30 天。', revision); return
+                        minutes = 1440 if parsed_minutes is None else parsed_minutes
+                    self.summaries.trigger([event['group_id']], window_minutes=minutes)
+                    await self.send(event, f'已提交最近 {format_summary_window(minutes)} 的群总结任务，可以在控制台查看进度。', revision); return
                 if not self.sessions:
                     await self.send(event, '记忆协调服务尚未配置，本次没有清理。', revision); return
                 def reset():

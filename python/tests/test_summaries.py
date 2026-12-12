@@ -192,6 +192,63 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('[01-01 23:59]', prompts[0][1])
         self.assertIn('[01-02 00:00]', prompts[0][1])
 
+    async def test_window_minutes_trigger_persists_progress_and_reads_exact_window(self):
+        # Fixed China time 2026-12-12 01:00:00+08:00; 138 min window starts 2026-12-11 22:42:00+08:00.
+        fixed_now = datetime.fromisoformat('2026-12-12T01:00:00+08:00').timestamp()
+        self.service.now = lambda: fixed_now
+        end = int(fixed_now)
+        start = end - 138 * 60
+        in_window = [
+            {'id': '1', 'time': start, 'userId': '11', 'name': '甲', 'text': '窗口起点内第一条消息'},
+            {'id': '2', 'time': start + 1800, 'userId': '12', 'name': '乙', 'text': '跨日窗口中间一条消息'},
+            {'id': '3', 'time': end - 1, 'userId': '11', 'name': '甲', 'text': '窗口结束前最后一条'},
+        ]
+        out_of_window = [
+            {'id': '0', 'time': start - 1, 'userId': '11', 'name': '甲', 'text': '早于窗口起点的消息'},
+            {'id': '4', 'time': end, 'userId': '12', 'name': '乙', 'text': '等于截止秒的消息不应包含'},
+        ]
+        archive_calls, backfill_calls = [], []
+        self.service.archive = type('Archive', (), {
+            'read': staticmethod(lambda group, days_list: (archive_calls.append((group, days_list)), [in_window[0], out_of_window[0]])[1])
+        })()
+        async def backfill(group, req_start, req_end, count=0):
+            backfill_calls.append((group, req_start, req_end, count))
+            return {'complete': True, 'records': [in_window[1], in_window[2], out_of_window[1]]}
+        self.service.history.backfill = backfill
+
+        from koukou.summary_jobs import SummaryDeadline
+        records, start_key, end_key, partial = await self.service.read_window_records(100, 138, SummaryDeadline(self.config), lambda: True)
+        self.assertEqual([r['id'] for r in records], ['1', '2', '3'])
+        self.assertEqual((start_key, end_key, partial), ('2026-12-11', '2026-12-12', False))
+        self.assertEqual(archive_calls, [(100, ['2026-12-11', '2026-12-12'])])
+        self.assertEqual(backfill_calls, [(100, start, end, 300)])
+
+        prompts = []
+        outer = self
+        class Model:
+            async def chat(self, prompt, messages, **kwargs):
+                prompts.append(prompt)
+                return outer.text
+        self.service.model = Model()
+        self.records = in_window
+        self.text = (
+            '💬 热门话题\n1. 跨日窗口测试\n参与者: 甲、乙\n甲和乙在窗口内讨论。\n\n'
+            '🏆 群友称号\n• 甲 - 测试员 (INTP)\n发言2条。\n\n• 乙 - 配合员 (INTP)\n发言1条。\n\n'
+            '💬 群圣经\n1. "窗口起点内第一条消息" —— 甲\n第一条。'
+        )
+        result = self.service.trigger([100], window_minutes=138)
+        job = result['progress'][0]
+        self.assertEqual(job['window_minutes'], 138)
+        self.assertEqual(job['days'], 1)
+        await self.service.wait()
+        self.assertEqual(self.service.progress.get(100)['status'], 'success')
+        self.assertIn('最近 2 小时 18 分钟的群聊', prompts[0])
+
+        with self.assertRaises(ValueError):
+            self.service.trigger([100], window_minutes=0)
+        with self.assertRaises(ValueError):
+            self.service.trigger([100], window_minutes=30 * 24 * 60 + 1)
+
     async def test_unverified_count_is_not_replaced_by_a_daily_report(self):
         async def latest_count(*args, **kwargs):
             return {'complete': False, 'reason': 'history_unverified', 'records': self.records}
