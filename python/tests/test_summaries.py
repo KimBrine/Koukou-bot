@@ -13,7 +13,7 @@ from koukou.summary_basics import SummaryProgress, analyze_text, summary_stats, 
 from koukou.summary_content import format_content_guide
 from koukou.summary_history import SummaryHistory, merge_records
 from koukou.summary_quality import UNVERIFIED_QUOTE, generate_checked, inspect_quality, inspect_quotes
-from koukou.summary_service import SummaryService, build_prompt
+from koukou.summary_service import SummaryService, build_prompt, report_blocks
 
 
 async def no_pause(seconds): pass
@@ -217,9 +217,9 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.service.history.backfill = backfill
 
         from koukou.summary_jobs import SummaryDeadline
-        records, start_key, end_key, partial = await self.service.read_window_records(100, 138, SummaryDeadline(self.config), lambda: True)
+        records, start_key, end_key, partial, window_range = await self.service.read_window_records(100, 138, SummaryDeadline(self.config), lambda: True)
         self.assertEqual([r['id'] for r in records], ['1', '2', '3'])
-        self.assertEqual((start_key, end_key, partial), ('2026-12-11', '2026-12-12', False))
+        self.assertEqual((start_key, end_key, partial, window_range), ('2026-12-11', '2026-12-12', False, '2026年12月11日 22:42 ~ 2026年12月12日 01:00'))
         self.assertEqual(archive_calls, [(100, ['2026-12-11', '2026-12-12'])])
         self.assertEqual(backfill_calls, [(100, start, end, 300)])
 
@@ -243,11 +243,42 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         await self.service.wait()
         self.assertEqual(self.service.progress.get(100)['status'], 'success')
         self.assertIn('最近 2 小时 18 分钟的群聊', prompts[0])
+        title_2h = self.sent[0][1]['messages'][0]['data']['content'][0]['data']['text']
+        self.assertIn('📅 2026年12月11日 22:42 ~ 2026年12月12日 01:00', title_2h)
+
+        # Full-day rolling window (3d = 4320 minutes) must also include exact time range in title.
+        self.sent.clear(); prompts.clear()
+        self.service.trigger([100], window_minutes=4320)
+        await self.service.wait()
+        title_3d = self.sent[0][1]['messages'][0]['data']['content'][0]['data']['text']
+        self.assertIn('📅 2026年12月9日 01:00 ~ 2026年12月12日 01:00', title_3d)
+        self.assertIn('最近 3 天的群聊', prompts[0])
+
+        # Calendar-day trigger (days=3, no window_minutes) uses read_day_records and keeps plain date title.
+        self.sent.clear(); prompts.clear()
+        day_records, d_start, d_end, d_partial, d_range = await self.service.read_day_records(100, 3, SummaryDeadline(self.config), lambda: True)
+        self.assertEqual((d_start, d_end, d_partial, d_range), ('2026-12-10', '2026-12-12', False, None))
+        self.assertEqual([r['id'] for r in day_records], ['0', '1', '2', '3'])
+        day_result = self.service.trigger([100], days=3)
+        self.assertNotIn('window_minutes', day_result['progress'][0])
+        await self.service.wait()
+        title_cal = self.sent[0][1]['messages'][0]['data']['content'][0]['data']['text']
+        self.assertIn('📅 2026年12月10日 ~ 2026年12月12日', title_cal)
+        self.assertNotIn('01:00', title_cal)
 
         with self.assertRaises(ValueError):
             self.service.trigger([100], window_minutes=0)
         with self.assertRaises(ValueError):
             self.service.trigger([100], window_minutes=30 * 24 * 60 + 1)
+
+    def test_report_blocks_uses_window_range_only_when_provided(self):
+        stats = summary_stats(self.records)
+        with_range = report_blocks('2026-12-11', '2026-12-12', stats, self.text, self.records,
+                                   window_range='2026年12月11日 22:42 ~ 2026年12月12日 01:00')
+        self.assertIn('📅 2026年12月11日 22:42 ~ 2026年12月12日 01:00', with_range[0])
+        without_range = report_blocks('2026-12-11', '2026-12-12', stats, self.text, self.records)
+        self.assertIn('📅 2026年12月11日 ~ 2026年12月12日', without_range[0])
+        self.assertNotIn(':', without_range[0])
 
     async def test_unverified_count_is_not_replaced_by_a_daily_report(self):
         async def latest_count(*args, **kwargs):

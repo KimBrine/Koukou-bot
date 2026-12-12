@@ -60,8 +60,8 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         event['user_id'] = 200000099
         event['sender'] = {'role': 'owner'}
         await self.bot.handle(event)
-        self.assertEqual(self.summary_jobs, [([event['group_id']], {'window_minutes': 1440})])
-        self.assertIn('已提交最近 1 天 的群总结任务', self.output[-1])
+        self.assertEqual(self.summary_jobs, [([event['group_id']], {'days': 1})])
+        self.assertIn('已提交最近 1 天的群总结任务', self.output[-1])
 
     async def test_ordinary_member_can_submit_sumup(self):
         for msg_id, extra_sender in [(1, {'role': 'member'}), (2, None)]:
@@ -80,13 +80,19 @@ class CountSummaryCommandTests(unittest.IsolatedAsyncioTestCase):
         event['user_id'] = 200000099
         event['sender'] = {'role': 'member'}
         await self.bot.handle(event)
-        self.assertEqual(self.summary_jobs, [([event['group_id']], {'window_minutes': 1440})])
-        self.assertIn('已提交最近 1 天 的群总结任务', self.output[-1])
+        self.assertEqual(self.summary_jobs, [([event['group_id']], {'days': 1})])
+        self.assertIn('已提交最近 1 天的群总结任务', self.output[-1])
         self.assertNotIn('需要管理员权限', self.output[-1])
 
     async def test_summary_command_parses_day_hour_minute_windows_and_keeps_sumup_count(self):
+        calendar_event = self.addressed('/群总结 3', id=9)
+        await self.bot.handle(calendar_event)
+        self.assertEqual(self.summary_jobs[-1], ([calendar_event['group_id']], {'days': 3}))
+        self.assertIsNone(self.summary_jobs[-1][1].get('window_minutes'))
+        self.assertIn('已提交最近 3 天的群总结任务', self.output[-1])
+
         cases = [
-            ('/群总结 3', 4320, '最近 3 天'),
+            ('/群总结 3d', 4320, '最近 3 天'),
             ('/群总结 2h 18min', 138, '2 小时 18 分钟'),
             ('/群总结 3d3h', 4500, '3 天 3 小时'),
             ('/群总结 2d28h', 4560, '3 天 4 小时'),

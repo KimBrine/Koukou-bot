@@ -1,5 +1,7 @@
 """Parse and format manual summary time windows in minutes."""
+from datetime import datetime
 import re
+from .forward_records import CHINA
 
 MAX_SUMMARY_MINUTES = 30 * 24 * 60
 
@@ -80,3 +82,24 @@ def format_summary_window(minutes):
     if mins:
         parts.append(f'{mins} 分钟')
     return ' '.join(parts)
+
+
+def is_rolling_window(text):
+    """Return True if text specifies any time unit (rolling window), False for bare integer or blank."""
+    if text is None:
+        return False
+    cleaned = _TRAILING_PUNCT_RE.sub('', str(text).strip())
+    if not cleaned:
+        return False
+    return bool(re.search(r'[^0-9\s]', cleaned))
+
+
+def format_window_range(start_ts, end_ts):
+    """Format start/end epoch timestamps in China time as a display range for rolling summaries."""
+    s = datetime.fromtimestamp(start_ts, CHINA)
+    e = datetime.fromtimestamp(end_ts, CHINA)
+    sd = f'{s.year}年{s.month}月{s.day}日'
+    if s.date() == e.date():
+        return f'{sd} {s:%H:%M}-{e:%H:%M}'
+    ed = f'{e.year}年{e.month}月{e.day}日'
+    return f'{sd} {s:%H:%M} ~ {ed} {e:%H:%M}'

@@ -61,6 +61,8 @@ class UnifiedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('群总结和 /sumup 另允许群主/群管理员', group_help)
         self.assertNotIn('/群总结 [天数]', group_help)
         self.assertIn('/群总结 [时长]', group_help)
+        self.assertIn('纯数字=最近 N 个自然日', group_help)
+        self.assertIn('精确回滚，标题带实际时间段', group_help)
         self.assertIn('3=3天', group_help)
         self.assertIn('3=最近3条', group_help)
         self.assertIn('/sumup [消息数] — 按指定条数总结（3=最近3条）', group_help)

@@ -18,7 +18,7 @@ from .summary_names import build_name_index, replace_topic_references, resolve_s
 from .summary_references import prepare_references
 from .summary_jobs import SummaryDeadline, SummarySendUncertain, ambiguous_send, receipt_id
 from .summary_schedule import SummarySchedule, china_date, china_day
-from .summary_window import MAX_SUMMARY_MINUTES, format_summary_window
+from .summary_window import MAX_SUMMARY_MINUTES, format_summary_window, format_window_range
 
 PROMPT = json.loads(Path(__file__).with_name('summary_prompt.json').read_text(encoding='utf-8'))['text']
 
@@ -37,9 +37,9 @@ def replace_names(blocks, records):
 
 
 def report_blocks(start, end, stats, text, records, statistics=False, name_index=None, *, partial=False,
-                  requested_count=None, history_gap=False, history_missing=0):
+                  requested_count=None, history_gap=False, history_missing=0, window_range=None):
     scope = f'（最近 {requested_count} 条消息）' if requested_count is not None else ''
-    title = '🎯 群聊日常分析报告' + scope + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + report_date(start, end)
+    title = '🎯 群聊日常分析报告' + scope + ('（部分历史）' if partial else '') + ('（统计版）' if statistics else '') + '\n📅 ' + (window_range or report_date(start, end))
     blocks = [title, stats_block(stats)]
     if partial:
         if requested_count is None:
@@ -193,12 +193,13 @@ class SummaryService:
                 window_minutes = job.get('window_minutes')
                 requested_count = None
                 history_gap = False
+                window_range = None
                 if count_request is None:
                     if window_minutes is not None:
                         days = max(1, math.ceil(window_minutes / 1440))
-                        records, start_key, end_key, partial = await self.read_window_records(group, window_minutes, deadline, active)
+                        records, start_key, end_key, partial, window_range = await self.read_window_records(group, window_minutes, deadline, active)
                     else:
-                        records, start_key, end_key, partial = await self.read_day_records(group, days, deadline, active)
+                        records, start_key, end_key, partial, window_range = await self.read_day_records(group, days, deadline, active)
                     if records is None:
                         update('history', '历史记录未确认完整，本次没有发布报告。', 'failed'); return
                 else:
@@ -271,7 +272,8 @@ class SummaryService:
                     await deadline.wait(resolve_summary_names(text, name_index, self.onebot, group))
                 blocks = report_blocks(start_key, end_key, stats, text, source_records, degraded, name_index,
                                        partial=partial, requested_count=requested_count, history_gap=history_gap,
-                                       history_missing=history.get('missing', 0) if count_request is not None else 0)
+                                       history_missing=history.get('missing', 0) if count_request is not None else 0,
+                                       window_range=window_range)
                 if dry_run:
                     label = '部分历史预览' if partial else '预览'
                     update('preview', f'{label}生成完成，未向群聊发送。', 'success',
@@ -389,7 +391,8 @@ class SummaryService:
         start = int(start_date.timestamp())
         start_key, end_key = start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d')
         days_list = [(start_date+timedelta(days=i)).strftime('%Y-%m-%d') for i in range(days)]
-        return await self._read_range_records(group, start, end, start_key, end_key, days_list, days*300, deadline, active)
+        records, start_key, end_key, partial = await self._read_range_records(group, start, end, start_key, end_key, days_list, days*300, deadline, active)
+        return records, start_key, end_key, partial, None
 
     async def read_window_records(self, group, window_minutes, deadline, active):
         end = int(self.now())
@@ -405,7 +408,8 @@ class SummaryService:
             current_day += timedelta(days=1)
         days = max(1, math.ceil(window_minutes / 1440))
         count = max(300, min(10000, days * 300))
-        return await self._read_range_records(group, start, end, start_key, end_key, days_list, count, deadline, active)
+        records, start_key, end_key, partial = await self._read_range_records(group, start, end, start_key, end_key, days_list, count, deadline, active)
+        return records, start_key, end_key, partial, format_window_range(start, end)
 
 
 def split_report_text(text, limit=1800):

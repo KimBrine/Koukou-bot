@@ -1,7 +1,11 @@
+from datetime import datetime
 import unittest
+from koukou.forward_records import CHINA
 from koukou.summary_window import (
     MAX_SUMMARY_MINUTES,
     format_summary_window,
+    format_window_range,
+    is_rolling_window,
     parse_summary_window,
 )
 
@@ -77,6 +81,23 @@ class SummaryWindowTests(unittest.TestCase):
             format_summary_window(0)
         with self.assertRaises(ValueError):
             format_summary_window(True)
+
+    def test_is_rolling_window(self):
+        for raw in ('3', '30', '', '   ', '。！', '3！', None):
+            with self.subTest(raw=raw):
+                self.assertFalse(is_rolling_window(raw))
+        for raw in ('3d', '2h18min', '3天', '3d 3h', '3d3h！'):
+            with self.subTest(raw=raw):
+                self.assertTrue(is_rolling_window(raw))
+
+    def test_format_window_range_same_day_and_cross_day(self):
+        same_start = datetime.fromisoformat('2026-12-12T10:41:00+08:00').timestamp()
+        same_end = datetime.fromisoformat('2026-12-12T12:59:00+08:00').timestamp()
+        self.assertEqual(format_window_range(same_start, same_end), '2026年12月12日 10:41-12:59')
+
+        cross_start = datetime.fromisoformat('2026-12-11T22:00:00+08:00').timestamp()
+        cross_end = datetime.fromisoformat('2026-12-12T01:30:00+08:00').timestamp()
+        self.assertEqual(format_window_range(cross_start, cross_end), '2026年12月11日 22:00 ~ 2026年12月12日 01:30')
 
 
 if __name__ == '__main__':
