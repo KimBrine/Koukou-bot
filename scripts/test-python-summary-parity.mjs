@@ -72,7 +72,22 @@ assert.deepEqual(actual.profiles,JSON.parse(JSON.stringify(profiles)))
 assert.deepEqual(actual.policies,profiles.map(summaryTopicPolicy))
 assert.deepEqual(actual.merge,mergeRecords(merge.history,merge.captured,merge.start,merge.end))
 assert.deepEqual(actual.messages,messages.map(raw=>{const {text,atBot,replyId,forwards}=parseMessage(raw,'42');return {text,atBot,replyId,forwards}}))
-assert.deepEqual(actual.guides,profiles.map(formatSummaryContentGuide))
+// Python adds one quote-count rule per fixture, before the common time-distribution guidance.
+const noQuotes='本期没有可核验的本群文字发言，群圣经留空并说明。'
+const quoteGuides=[
+ noQuotes,
+ '群圣经数量要求：本期目标 1 条，可接受 1～2 条，优先 1 条；每条逐字引用同一条本群发言并署该条说话人，无法逐字核对的会被程序省略。',
+ '群圣经数量要求：本期目标 3 条，可接受 3～4 条，优先 3 条；每条逐字引用同一条本群发言并署该条说话人，无法逐字核对的会被程序省略。',
+ noQuotes,
+]
+assert.equal(quoteGuides.length,profiles.length)
+assert.deepEqual(actual.guides,profiles.map((profile,i)=>{
+ const lines=formatSummaryContentGuide(profile).split('\n')
+ const index=lines.findIndex(line=>line.startsWith('时间分布用于'))
+ assert.notEqual(index,-1)
+ lines.splice(index,0,quoteGuides[i])
+ return lines.join('\n')
+}))
 assert.deepEqual(actual.samples,groups.map(records=>selectSummaryRecords(records,10,{botUsers:['14']})))
 assert.deepEqual(actual.rendered,groups.map(records=>records.map(r=>renderSummaryRecordText(r))))
 assert.deepEqual(actual.references,referenceCases.map(records=>selectRelevantSummaryReferences(records)))
