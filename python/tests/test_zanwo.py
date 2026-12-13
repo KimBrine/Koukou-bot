@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, call
 
 from koukou.onebot import OneBotError
 from koukou.forward_records import CHINA
-from koukou.zanwo import Zanwo, _today_count
+from koukou.zanwo import Zanwo, _is_limit_reached, _today_count
 
 
 class ZanwoTests(unittest.IsolatedAsyncioTestCase):
@@ -17,17 +17,18 @@ class ZanwoTests(unittest.IsolatedAsyncioTestCase):
         self.event = {'user_id': str(self.user), 'group_id': 200000002}
         self.config = {'ONEBOT_IMPLEMENTATION': 'snowluma'}
         self.count = 7
+        self.like_cap = 10
         self.votes = {}
-        self.member = {'target_uin': str(self.bot_id), 'is_svip': False}
         self.now = 0
         self.pause = AsyncMock()
         self.api = AsyncMock(side_effect=self.dispatch)
         protocol = SimpleNamespace(self_id=str(self.bot_id), api=self.api)
         self.likes = Zanwo(self.config, protocol, pause=self.pause, clock=lambda: self.now)
 
-    def profile(self, count, *, total=86, when=None):
+    def profile(self, count, *, total=86, when=None, uin=None):
+        voter_uin = self.bot_id if uin is None and not hasattr(self, 'likes') else (int(self.likes.onebot.self_id) if uin is None else uin)
         rows = [] if count is None else [{
-            'uin': self.bot_id, 'count': count, 'latestTime': when if when is not None else int(time.time()),
+            'uin': voter_uin, 'count': count, 'latestTime': when if when is not None else int(time.time()),
             'bTodayVotedCnt': 0, 'bAvailableCnt': 0,
         }]
         return {'uid': 'internal-target', 'favoriteInfo': {'today_count': total, 'userInfos': []},
@@ -37,98 +38,146 @@ class ZanwoTests(unittest.IsolatedAsyncioTestCase):
         user = params['user_id']
         if action == 'get_profile_like':
             return self.profile(self.votes.get(user, self.count))
-        if action in ('_get_friend_dress', 'get_group_member_info', 'get_stranger_info'):
-            return self.member
         if action == 'send_like':
-            self.votes[user] = int(self.votes.get(user, self.count)) + params['times']
+            current = int(self.votes.get(user, self.count))
+            if current >= self.like_cap:
+                raise OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限')
+            self.votes[user] = current + params['times']
             return None  # SnowLuma success
         raise AssertionError(action)
 
     def writes(self):
         return [c for c in self.api.await_args_list if c.args[0] == 'send_like']
 
-    async def test_only_remaining_individual_likes_and_spacing(self):
+    async def test_probes_until_limit_at_ten_and_caches_capped_user(self):
         self.count = '7'
+        self.like_cap = 10
         self.assertEqual(await self.likes.run(self.event), 3)
         self.assertEqual(self.api.await_args_list, [
             call('get_profile_like', {'user_id': self.user}),
-            call('_get_friend_dress', {'user_id': self.bot_id}),
-            *[call('send_like', {'user_id': self.user, 'times': 1})] * 3,
+            *[call('send_like', {'user_id': self.user, 'times': 1})] * 4,
             call('get_profile_like', {'user_id': self.user}),
         ])
-        self.assertEqual(self.pause.await_count, 2)
+        for call_args in self.api.await_args_list:
+            self.assertNotIn(call_args.args[0], ('_get_friend_dress', 'get_group_member_info', 'get_stranger_info'))
+        self.assertEqual(self.pause.await_count, 3)
         for delay in self.pause.await_args_list:
             self.assertTrue(0.5 <= delay.args[0] <= 1)
 
-    async def test_svip_and_configurable_limits(self):
-        self.member['is_svip'] = True
-        self.count = 18
-        self.assertEqual(await self.likes.run(self.event), 2)
-        self.config.update(ZANWO_LIMIT='5', ZANWO_SVIP_LIMIT='13')
-        self.count = 4
-        for i, (svip, cap) in enumerate([(False, 5), (True, 13)], start=1):
-            self.member['is_svip'] = svip
-            event = dict(self.event, user_id=self.user+i, sender={'is_svip': not svip})
-            self.assertEqual(await self.likes.run(event), cap-4)
-
-    async def test_svip_recipient_cannot_raise_ordinary_bot_cap(self):
-        self.config['ZANWO_LIMIT'] = '35'
-        before = dict(self.profile(None), is_svip=True, vip_type='SVIP')
-        self.api.side_effect = [before, self.member, *([None] * 10), self.profile(10)]
-        event = dict(self.event, sender={'user_id': self.user, 'is_svip': True})
-        self.assertEqual(await self.likes.run(event), 10)
-        self.api.assert_any_await('_get_friend_dress', {'user_id': self.bot_id})
-        self.assertEqual(self.writes(), [call('send_like', {'user_id': self.user, 'times': 1})] * 10)
-
-    async def test_snowluma_unverified_membership_never_raises_cap(self):
-        for i, member in enumerate(({'is_svip': True}, {'target_uin': str(self.user), 'is_svip': True},
-                                    OneBotError('lookup failed'))):
-            with self.subTest(member=member):
-                self.api.side_effect = [self.profile(10), member]
-                event = dict(self.event, user_id=self.user+i, sender={'is_svip': True})
-                self.assertEqual(await self.likes.run(event), '今天已经赞满啦')
-        self.assertFalse(self.writes())
-
-    async def test_private_member_lookup_uses_bot_id_only(self):
-        self.config['ONEBOT_IMPLEMENTATION'] = 'auto'
-        self.member = {'user_id': self.bot_id, 'isSvip': True}
-        self.count = 19
-        event = {'user_id': self.user, 'sender': {'is_svip': False}}
-        self.assertEqual(await self.likes.run(event), 1)
-        self.api.assert_any_await('get_stranger_info', {'user_id': self.bot_id})
-        self.assertEqual(self.writes(), [call('send_like', {'user_id': self.user, 'times': 1})])
-
-    async def test_account_switch_during_membership_check_cancels_batch(self):
-        def switch_account(action, params):
-            if action == '_get_friend_dress':
-                self.likes.onebot.self_id = '200000012'
-                return {'target_uin': str(self.bot_id), 'is_svip': True}
-            return self.dispatch(action, params)
-
-        self.api.side_effect = switch_account
-        self.assertIsNone(await self.likes.run(self.event))
-        self.assertFalse(self.writes())
-
-    async def test_member_lookup_and_per_command_ceiling(self):
-        self.config.update(ONEBOT_IMPLEMENTATION='auto', ZANWO_SVIP_LIMIT='35')
-        self.member = {'user_id': self.bot_id, 'isSvip': True}
-        self.count = 0
-        self.assertEqual(await self.likes.run(self.event), 20)
-        self.api.assert_any_await('get_group_member_info', {'user_id': self.bot_id, 'group_id': 200000002})
+        calls_before = len(self.api.await_args_list)
         self.now = 600
         self.assertEqual(await self.likes.run(self.event), '今天已经赞满啦')
-        self.assertEqual(len(self.writes()), 20)
+        self.assertEqual(len(self.api.await_args_list), calls_before)
 
-    async def test_unknown_svip_uses_ordinary_limit_and_full_stops(self):
-        self.config['ZANWO_LIMIT'] = 'invalid'
-        self.api.side_effect = [self.profile(10, total=0), OneBotError('1404')]
-        event = dict(self.event, sender={'level': '80', 'role': 'owner', 'vip_level': 9})
-        self.assertEqual(await self.likes.run(event), '今天已经赞满啦')
+    async def test_probes_until_limit_at_twenty(self):
+        self.count = 0
+        self.like_cap = 20
+        self.assertEqual(await self.likes.run(self.event), 20)
+        self.assertEqual(len(self.writes()), 21)
+
+    async def test_already_capped_after_restart_probes_once_then_short_circuits(self):
+        self.count = 10
+        self.like_cap = 10
+        self.assertEqual(await self.likes.run(self.event), '今天已经赞满啦')
+        self.assertEqual(self.writes(), [call('send_like', {'user_id': self.user, 'times': 1})])
+        self.assertIn(self.user, self.likes.capped)
+
+        self.now = 600
+        self.assertEqual(await self.likes.run(self.event), '今天已经赞满啦')
+        self.assertEqual(len(self.writes()), 1)
+
+    async def test_limit_error_on_first_call_with_zero_count_does_not_cache(self):
+        self.count = 0
+        self.like_cap = 0
+        self.assertEqual(await self.likes.run(self.event), '今天点赞已达上限，暂时点不了啦。')
+        self.assertNotIn(self.user, self.likes.capped)
+
+    async def test_dict_limit_response_stops_cleanly(self):
+        self.api.side_effect = [
+            self.profile(9),
+            None,
+            {'status': 'failed', 'retcode': 100, 'wording': 'OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'},
+            self.profile(10),
+        ]
+        self.assertEqual(await self.likes.run(self.event), 1)
+        self.assertIn(self.user, self.likes.capped)
+        self.assertEqual(len(self.writes()), 2)
+
+    def test_limit_error_classification(self):
+        for err in (
+            'OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限',
+            OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'),
+            '今日同一好友点赞数已达上限',
+            '非SVIP用户每天只能点10个赞哦~',
+            '今天已经赞满',
+            'daily limit reached',
+        ):
+            with self.subTest(limit_err=err):
+                self.assertTrue(_is_limit_reached(err))
+        for err in (
+            '风控',
+            '操作过于频繁，已达频率上限',
+            'rate limit exceeded',
+            OneBotError('timeout', outcome_unknown=True),
+            TimeoutError('timeout'),
+            '好友关系受限',
+            ValueError(''),
+        ):
+            with self.subTest(non_limit_err=err):
+                self.assertFalse(_is_limit_reached(err))
+
+    async def test_configurable_safety_ceiling(self):
+        self.count = 0
+        self.like_cap = 60
+
+        self.config['ZANWO_MAX_LIMIT'] = '5'
+        self.assertEqual(await self.likes.run(dict(self.event, user_id=self.user + 1)), 5)
+        self.assertEqual(len(self.writes()), 5)
+
+        self.api.reset_mock()
+        self.config['ZANWO_MAX_LIMIT'] = '999'
+        self.assertEqual(await self.likes.run(dict(self.event, user_id=self.user + 2)), 50)
+        self.assertEqual(len(self.writes()), 50)
+
+        self.api.reset_mock()
+        self.config['ZANWO_MAX_LIMIT'] = 'invalid'
+        self.assertEqual(self.likes._ceiling(), 50)
+        self.assertEqual(await self.likes.run(dict(self.event, user_id=self.user + 3)), 50)
+        self.assertEqual(len(self.writes()), 50)
+
+        self.api.reset_mock()
+        self.config.pop('ZANWO_MAX_LIMIT', None)
+        self.config['ZANWO_LIMIT'] = '5'
+        self.assertEqual(await self.likes.run(dict(self.event, user_id=self.user + 4)), 5)
+
+        self.api.reset_mock()
+        self.config.update(ZANWO_LIMIT='10', ZANWO_SVIP_LIMIT='13')
+        self.assertEqual(await self.likes.run(dict(self.event, user_id=self.user + 5)), 13)
+
+    async def test_account_switch_cancels_midway_and_resets_cache_across_runs(self):
+        self.count = 9
+        self.like_cap = 10
+
+        def switch_midway(action, params):
+            if action == 'send_like':
+                self.likes.onebot.self_id = '200000012'
+                return None
+            return self.dispatch(action, params)
+
+        self.api.side_effect = switch_midway
+        self.assertIsNone(await self.likes.run(self.event))
+        self.assertNotIn(self.user, self.likes.capped)
+
         self.api.side_effect = self.dispatch
-        self.member = {'target_uin': str(self.user), 'is_svip': True}
-        self.count = 12
-        self.assertEqual(await self.likes.run(dict(event, user_id=self.user+1)), '今天已经赞满啦')
-        self.assertFalse(self.writes())
+        self.likes.onebot.self_id = str(self.bot_id)
+        self.now = 600
+        self.assertEqual(await self.likes.run(self.event), 1)
+        self.assertIn(self.user, self.likes.capped)
+
+        self.likes.onebot.self_id = '200000012'
+        self.votes[self.user] = 9
+        self.now = 1200
+        self.assertEqual(await self.likes.run(self.event), 1)
 
     async def test_no_blind_likes_for_unknown_count_or_wrong_account(self):
         invalid = [None, {}, {'favoriteInfo': {'today_count': 0}}, OneBotError('查询失败'),
@@ -149,17 +198,20 @@ class ZanwoTests(unittest.IsolatedAsyncioTestCase):
                 ({'success': False}, '失败'), (False, '失败')]):
             with self.subTest(reason=reason):
                 self.api.reset_mock()
-                self.api.side_effect = [self.profile(7), self.member, None, failure, self.profile(8),
+                self.api.side_effect = [self.profile(7), None, failure, self.profile(8),
                                         self.profile(8), self.profile(8)]
-                event = dict(self.event, user_id=self.user+i, sender={'is_svip': False})
+                event = dict(self.event, user_id=self.user+i)
                 result = await self.likes.run(event)
                 self.assertIn(reason, result)
                 self.assertIn('已确认 1 个', result)
                 self.assertNotIn('已给发送者', result)
+                self.assertNotIn(self.user + i, self.likes.capped)
                 self.assertEqual(len(self.writes()), 2)
                 self.assertEqual(await self.likes.run(event), '等会儿再赞')
 
     async def test_concurrent_requests_and_stale_today_counter(self):
+        self.config['ZANWO_MAX_LIMIT'] = '10'
+        self.like_cap = 20
         started, release = asyncio.Event(), asyncio.Event()
 
         async def delayed(action, params):
@@ -197,10 +249,14 @@ class ZanwoTests(unittest.IsolatedAsyncioTestCase):
         for i, before in enumerate((self.profile(10, when=int(time.time())-86400), self.profile(None))):
             with self.subTest(i=i):
                 self.api.reset_mock()
-                self.api.side_effect = [before, self.member, *([None] * 10), self.profile(10)]
-                event = dict(self.event, user_id=self.user+i, sender={'is_svip': False})
+                self.api.side_effect = [
+                    before, *([None] * 10),
+                    OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'),
+                    self.profile(10),
+                ]
+                event = dict(self.event, user_id=self.user+i)
                 self.assertEqual(await self.likes.run(event), 10)
-                self.assertEqual(len(self.writes()), 10)
+                self.assertEqual(len(self.writes()), 11)
 
     def test_only_current_bot_since_beijing_midnight(self):
         midnight = datetime(2026, 1, 2, tzinfo=CHINA)
@@ -216,26 +272,37 @@ class ZanwoTests(unittest.IsolatedAsyncioTestCase):
             row = self.profile(count)
             row['voteInfo']['userInfos'][0].update(uin=0, uid='our-uid')
             return row
-        self.api.side_effect = [profile(9), {'uid': 'our-uid'}, self.member, None,
-                                profile(10), {'uid': 'our-uid'}]
+        self.api.side_effect = [
+            profile(9), {'uid': 'our-uid'}, None,
+            OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'),
+            profile(10), {'uid': 'our-uid'},
+        ]
         self.assertEqual(await self.likes.run(self.event), 1)
-        self.assertEqual(self.writes(), [call('send_like', {'user_id': self.user, 'times': 1})])
+        self.assertEqual(self.writes(), [call('send_like', {'user_id': self.user, 'times': 1})] * 2)
 
     async def test_lag_retries_only_reads_and_ignores_other_voters(self):
         stale = self.profile(8)
         stale['voteInfo']['userInfos'].append({'uin': 200000099, 'count': 10, 'latestTime': int(time.time())})
-        self.api.side_effect = [self.profile(8), self.member, None, None, stale, self.profile(10)]
+        self.api.side_effect = [
+            self.profile(8), None, None,
+            OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'),
+            stale, self.profile(10),
+        ]
         self.assertEqual(await self.likes.run(self.event), 2)
-        self.assertEqual(len(self.writes()), 2)
+        self.assertEqual(len(self.writes()), 3)
 
     async def test_partial_or_unreadable_result_never_claims_full_delivery(self):
         for i, history in enumerate(([self.profile(9)] * 3, [OneBotError('查询失败')],
                                      [dict(self.profile(10), uid='wrong-target')])):
             self.api.reset_mock()
-            self.api.side_effect = [self.profile(8), self.member, None, None, *history]
-            event = dict(self.event, user_id=self.user+i, sender={'is_svip': False})
+            self.api.side_effect = [
+                self.profile(8), None, None,
+                OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限'),
+                *history,
+            ]
+            event = dict(self.event, user_id=self.user+i)
             result = await self.likes.run(event)
             self.assertIn('未确认', result)
             if i == 0:
                 self.assertIn('1 个赞', result)
-            self.assertEqual(len(self.writes()), 2)
+            self.assertEqual(len(self.writes()), 3)

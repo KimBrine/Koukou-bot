@@ -7,6 +7,9 @@ import time
 from .forward_records import CHINA
 
 
+DEFAULT_MAX_LIKES = 50
+HARD_MAX_LIKES = 50
+
 DEFAULT_REPLIES = (
     '给你点了 {count} 个赞，收好啦！',
     '叮！你的资料卡多了 {count} 个赞～',
@@ -66,22 +69,17 @@ def _today_count(rows, self_id, self_uid, day):
     return count
 
 
-def _svip(info, bot_id):
-    if not isinstance(info, dict):
-        return None
-    identities = {str(info[k]) for k in ('target_uin', 'user_id', 'uin') if k in info}
-    if identities != {str(bot_id)}:
-        return None
-    # QQ level and group level are not subscription tiers.
-    for key in ('is_svip', 'isSvip', 'isSVIP', 'is_super_vip'):
-        value = str(info.get(key, '')).lower()
-        if value in ('true', '1'):
-            return True
-        if value in ('false', '0'):
-            return False
-    if str(info.get('vip_type', '')).upper() in ('SVIP', 'SSVIP'):
-        return True
-    return None
+def _is_limit_reached(error):
+    if isinstance(error, TimeoutError) or getattr(error, 'outcome_unknown', False):
+        return False
+    detail = str(error)
+    if re.search(r'风控|频繁|risk|frequent|rate[\s_-]*limit', detail, re.I):
+        return False
+    return bool(re.search(
+        r'\b20003\b|上限|赞满|点满|只能点\s*\d+\s*个?赞|(?:daily|like|vote)\s*limit|limit\s*(?:reached|exceeded)',
+        detail,
+        re.I,
+    ))
 
 
 def _failure(error):
@@ -106,29 +104,25 @@ class Zanwo:
         self.pause, self.clock = pause, clock
         self.cooldowns = {}
         self.confirmed = {}
+        self.capped = set()
         self.day = None
+        self.account_id = None
         self.send_lock = asyncio.Lock()
         self.last_send = None
 
-    async def _limit(self, event, bot_id):
-        # 额度取决于点赞的机器人账号。SVIP 无法判定时按普通上限。
-        params = {'user_id': bot_id}
-        if self.config.get('ONEBOT_IMPLEMENTATION', '').lower() == 'snowluma':
-            action = '_get_friend_dress'
-        elif event.get('group_id'):
-            action = 'get_group_member_info'
-            params['group_id'] = int(event['group_id'])
-        else:
-            action = 'get_stranger_info'
-        try:
-            member = await self.onebot.api(action, params)
-        except Exception:
-            member = None
-        if action == '_get_friend_dress' and isinstance(member, dict) and 'target_uin' not in member:
-            member = None
-        key, cap = ('ZANWO_SVIP_LIMIT', 20) if _svip(member, bot_id) else ('ZANWO_LIMIT', 10)
-        limit = str(self.config.get(key, cap)).strip()
-        return min(int(limit), cap) if re.fullmatch(r'[1-9][0-9]{0,3}', limit) else cap
+    def _ceiling(self):
+        raw = str(self.config.get('ZANWO_MAX_LIMIT', '')).strip()
+        if re.fullmatch(r'[1-9][0-9]{0,3}', raw):
+            return min(int(raw), HARD_MAX_LIKES)
+        legacy = [
+            int(v)
+            for key in ('ZANWO_SVIP_LIMIT', 'ZANWO_LIMIT')
+            for v in (str(self.config.get(key, '')).strip(),)
+            if re.fullmatch(r'[1-9][0-9]{0,3}', v)
+        ]
+        if legacy:
+            return min(max(legacy), HARD_MAX_LIKES)
+        return DEFAULT_MAX_LIKES
 
     async def run(self, event, *, current=lambda: True):
         """Return a positive count on success, a notice on refusal/failure, or None if cancelled."""
@@ -168,7 +162,7 @@ class Zanwo:
             self_uid = own.get('uid') if isinstance(own, dict) else None
         return profile, _today_count(rows, self.onebot.self_id, self_uid, day)
 
-    async def _verify(self, user_id, profile, day, before, requested, current):
+    async def _verify(self, user_id, bot_id, profile, day, before, requested, current):
         # An empty send_like ACK means the request was accepted. Only retry reads.
         observed = before
         for delay in (0, 1, 2):
@@ -185,15 +179,19 @@ class Zanwo:
             observed = max(observed, count)
             if observed >= before + requested:
                 break
-        if self.day == day:
+        if self.day == day and self.account_id == bot_id:
             self.confirmed[user_id] = observed
         return min(requested, observed - before)
 
     async def _top_up(self, event, user_id, bot_id, current):
         day = datetime.now(CHINA).date()
-        if day != self.day:
+        if day != self.day or bot_id != self.account_id:
             self.day = day
+            self.account_id = bot_id
             self.confirmed.clear()
+            self.capped.clear()
+        if user_id in self.capped:
+            return '今天已经赞满啦'
         try:
             profile, count = await self._read_votes(user_id, day)
         except ValueError:
@@ -202,15 +200,14 @@ class Zanwo:
             return f'查询今日点赞数失败，未点赞。{_failure(exc)}。'
         if not current():
             return
-        limit = await self._limit(event, bot_id)
-        if not current():
-            return
+        ceiling = self._ceiling()
         # A delayed counter must not cause another batch after cooldown.
         count = max(count, self.confirmed.get(user_id, 0))
-        remaining = limit - count
+        remaining = ceiling - count
         if remaining <= 0:
             return '今天已经赞满啦'
         failure = None
+        hit_limit = False
         requested = 0
         for _ in range(remaining):
             async with self.send_lock:
@@ -228,18 +225,31 @@ class Zanwo:
                         result.get('success') is False or result.get('retcode', 0) != 0
                         or result.get('status') in ('failed', 'error')
                     ):
-                        raise ValueError(result.get('message', '') if result else '')
+                        detail = (result.get('message') or result.get('wording') or '') if isinstance(result, dict) else ''
+                        raise ValueError(detail)
                     requested += 1
                 except Exception as exc:
-                    failure = _failure(exc)
-                    if getattr(exc, 'outcome_unknown', False) or isinstance(exc, TimeoutError):
-                        requested += 1
+                    if _is_limit_reached(exc):
+                        hit_limit = True
+                    else:
+                        failure = _failure(exc)
+                        if getattr(exc, 'outcome_unknown', False) or isinstance(exc, TimeoutError):
+                            requested += 1
                     break
                 finally:
                     self.last_send = self.clock()
-        confirmed = await self._verify(user_id, profile, day, count, requested, current) if requested else 0
+        if not current():
+            return
+        confirmed = await self._verify(user_id, bot_id, profile, day, count, requested, current) if requested else 0
+        if not current():
+            return
+        if hit_limit and self.day == day and self.account_id == bot_id and (count + confirmed) > 0:
+            self.capped.add(user_id)
+            self.confirmed[user_id] = max(self.confirmed.get(user_id, 0), count + confirmed)
         if failure:
             return f'点赞失败，{failure}。本次已确认 {confirmed} 个赞，已停止。'
+        if hit_limit and requested == 0:
+            return '今天已经赞满啦' if count > 0 else '今天点赞已达上限，暂时点不了啦。'
         if confirmed != requested:
             return (f'本次只确认了 {confirmed} 个赞，其余未确认。' if confirmed
                     else '未确认点赞生效，先不重复点啦。')
