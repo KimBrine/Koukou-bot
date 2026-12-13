@@ -28,18 +28,30 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         model = SimpleNamespace(chat=AsyncMock(side_effect=AssertionError('unexpected model call')))
         self.bot = Bot(config, self.protocol, Memory(config.data_dir), model=model,
                        plugins=PluginManager(temp.name, config), rand=lambda: 0)
+        self.bot.zanwo.pause = AsyncMock()
+        self.votes = {}
+        self.apply_likes = True
         self.registry = self.bot.commands
         self.addCleanup(model.chat.assert_not_awaited)
 
-    @staticmethod
-    def api(action, params, **kwargs):
+    def api(self, action, params, **kwargs):
         if action == 'get_profile_like':
-            return {'favoriteInfo': {'today_count': 9}}
+            return {
+                'uid': 'internal-target',
+                'favoriteInfo': {'today_count': 100, 'userInfos': []},
+                'voteInfo': {'userInfos': [{
+                    'uin': int(self.protocol.self_id), 'count': self.votes.get(params['user_id'], 9),
+                    'latestTime': int(time.time()), 'bTodayVotedCnt': 0,
+                }]},
+            }
         if action in {'get_group_member_info', 'get_stranger_info'}:
             return {}
         if action == 'get_msg':
             return {'user_id': 200000099, 'group_id': 200000002, 'message_id': params['message_id']}
         if action == 'send_like':
+            if self.apply_likes:
+                user = params['user_id']
+                self.votes[user] = self.votes.get(user, 9) + params['times']
             return None
         raise AssertionError(action)
 
@@ -61,12 +73,21 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         for mid in (1, 2):
             await self.bot.handle(self.event('/ZaNwO！', mid=mid))
         await self.bot.handle(self.event(mid=3, group=200000003))
-        self.assertEqual(self.params_for('get_profile_like'), [{'user_id': 200000011}])
+        self.assertEqual(self.params_for('get_profile_like'), [{'user_id': 200000011}] * 2)
         self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}])
         self.assertFalse(self.params_for('forward_group_single_msg'))
         self.assertEqual([call.args[1] for call in self.protocol.send.await_args_list], [
             DEFAULT_REPLIES[0].replace('{count}', '1'), '等会儿再赞', '等会儿再赞',
         ])
+
+    async def test_empty_ack_without_vote_increase_never_uses_success_reply(self):
+        self.apply_likes = False
+        await self.bot.handle(self.event())
+        self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}])
+        self.assertGreaterEqual(len(self.params_for('get_profile_like')), 2)
+        self.protocol.send.assert_awaited_once()
+        self.assertIn('未确认', self.protocol.send.await_args.args[1])
+        self.assertIsNone(self.bot.last_zanwo_line)
 
     async def test_success_draws_from_instance_lines_without_repeating(self):
         path = self.bot.config.data_dir / 'zanwo-replies.txt'

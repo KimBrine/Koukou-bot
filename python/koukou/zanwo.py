@@ -25,13 +25,45 @@ def success_lines(data_dir):
     return [s.strip() for s in lines if s.strip() and not s.lstrip().startswith('#')] or DEFAULT_REPLIES
 
 
-def _today_count(profile):
-    info = profile.get('favoriteInfo', profile.get('favorite_info', profile))
-    if isinstance(info, dict):
-        value = info.get('today_count', info.get('todayCount'))
-        if re.fullmatch(r'[0-9]{1,10}', str(value)):
-            return int(value)
-    return None
+def _vote_rows(profile, user_id):
+    if not isinstance(profile, dict) or any(
+        str(profile[key]) != str(user_id) for key in ('user_id', 'target_uin', 'uin') if key in profile
+    ):
+        raise ValueError('invalid profile')
+    # favoriteInfo.today_count covers the whole card. Only voteInfo identifies the voter.
+    info = profile.get('voteInfo')
+    rows = info.get('userInfos') if isinstance(info, dict) else None
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not re.fullmatch(r'0|[1-9][0-9]{0,14}', str(row.get('uin', 0)))
+        for row in rows
+    ):
+        raise ValueError('missing vote details')
+    return rows
+
+
+def _today_count(rows, self_id, self_uid, day):
+    count = 0
+    for row in rows:
+        uin = str(row.get('uin') or 0)
+        if uin == '0':
+            if not self_uid or not row.get('uid'):
+                raise ValueError('unresolved voter')
+            if row['uid'] != self_uid:
+                continue
+        elif uin != str(self_id):
+            continue
+        timestamp = str(row.get('latestTime', ''))
+        if not re.fullmatch(r'[1-9][0-9]{8,9}|[1-9][0-9]{11,12}', timestamp):
+            raise ValueError('invalid vote time')
+        seconds = int(timestamp) // (1000 if len(timestamp) > 10 else 1)
+        vote_day = datetime.fromtimestamp(seconds, CHINA).date()
+        if vote_day < day:
+            continue
+        votes = str(row.get('count', ''))
+        if vote_day != day or not re.fullmatch(r'[0-9]{1,10}', votes):
+            raise ValueError('invalid vote count')
+        count = max(count, int(votes))
+    return count
 
 
 def _svip(info, user_id):
@@ -122,31 +154,59 @@ class Zanwo:
         finally:
             self.cooldowns[user_id] = self.clock() + 600
 
+    async def _read_votes(self, user_id, day, expected_uid=None):
+        profile = await self.onebot.api('get_profile_like', {'user_id': user_id})
+        rows = _vote_rows(profile, user_id)
+        if expected_uid and expected_uid != profile.get('uid'):
+            raise ValueError('profile changed')
+        # SnowLuma may return 0 when it has not mapped an internal UID to a QQ number.
+        self_uid = None
+        if any(str(row.get('uin', 0)) == '0' for row in rows):
+            own = await self.onebot.api('get_profile_like', {'user_id': 0})
+            self_uid = own.get('uid') if isinstance(own, dict) else None
+        return profile, _today_count(rows, self.onebot.self_id, self_uid, day)
+
+    async def _verify(self, user_id, profile, day, before, requested, current):
+        # An empty send_like ACK means the request was accepted. Only retry reads.
+        observed = before
+        for delay in (0, 1, 2):
+            if delay:
+                await self.pause(delay)
+            if not current() or datetime.now(CHINA).date() != day:
+                break
+            try:
+                _, count = await self._read_votes(user_id, day, profile.get('uid'))
+            except Exception:
+                break
+            observed = max(observed, count)
+            if observed >= before + requested:
+                break
+        if self.day == day:
+            self.confirmed[user_id] = observed
+        return min(requested, observed - before)
+
     async def _top_up(self, event, user_id, current):
         day = datetime.now(CHINA).date()
         if day != self.day:
             self.day = day
             self.confirmed.clear()
         try:
-            profile = await self.onebot.api('get_profile_like', {'user_id': user_id})
+            profile, count = await self._read_votes(user_id, day)
+        except ValueError:
+            return '无法核对今天给你点了几个赞，未点赞。'
         except Exception as exc:
             return f'查询今日点赞数失败，未点赞。{_failure(exc)}。'
         if not current():
             return
-        if not isinstance(profile, dict) or any(
-            str(profile[key]) != str(user_id) for key in ('user_id', 'target_uin', 'uin') if key in profile
-        ):
-            return '无法核对资料卡，未点赞。'
-        count = _today_count(profile)
-        if count is None:
-            return '无法读取今日已赞数，未点赞。'
         limit = await self._limit(event, user_id, profile)
         # A delayed counter must not cause another batch after cooldown.
         count = max(count, self.confirmed.get(user_id, 0))
         remaining = min(20, limit - count)
         if remaining <= 0:
             return '今天已经赞满啦'
-        for sent in range(remaining):
+        failure = None
+        requested = 0
+        for _ in range(remaining):
             async with self.send_lock:
                 if self.last_send is not None:
                     elapsed = self.clock() - self.last_send
@@ -155,19 +215,26 @@ class Zanwo:
                 if not current():
                     return
                 if datetime.now(CHINA).date() != day:
-                    return f'已跨日，停止点赞。本次已确认 {sent} 个赞。'
+                    return '已跨日，已停止点赞，未确认本次点赞数。'
                 try:
-                    # OneBot.api raises on nonzero retcode. SnowLuma returns null on success.
                     result = await self.onebot.api('send_like', {'user_id': user_id, 'times': 1})
                     if result is False or isinstance(result, dict) and (
                         result.get('success') is False or result.get('retcode', 0) != 0
                         or result.get('status') in ('failed', 'error')
                     ):
                         raise ValueError(result.get('message', '') if result else '')
+                    requested += 1
                 except Exception as exc:
-                    return f'点赞失败，{_failure(exc)}。本次已确认 {sent} 个赞，已停止。'
+                    failure = _failure(exc)
+                    if getattr(exc, 'outcome_unknown', False) or isinstance(exc, TimeoutError):
+                        requested += 1
+                    break
                 finally:
                     self.last_send = self.clock()
-                if self.day == day:
-                    self.confirmed[user_id] = count + sent + 1
-        return remaining
+        confirmed = await self._verify(user_id, profile, day, count, requested, current) if requested else 0
+        if failure:
+            return f'点赞失败，{failure}。本次已确认 {confirmed} 个赞，已停止。'
+        if confirmed != requested:
+            return (f'本次只确认了 {confirmed} 个赞，其余未确认。' if confirmed
+                    else '未确认点赞生效，先不重复点啦。')
+        return confirmed
