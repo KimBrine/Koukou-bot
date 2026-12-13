@@ -66,10 +66,11 @@ def _today_count(rows, self_id, self_uid, day):
     return count
 
 
-def _svip(info, user_id):
+def _svip(info, bot_id):
     if not isinstance(info, dict):
         return None
-    if any(str(info[k]) != str(user_id) for k in ('target_uin', 'user_id', 'uin') if k in info):
+    identities = {str(info[k]) for k in ('target_uin', 'user_id', 'uin') if k in info}
+    if identities != {str(bot_id)}:
         return None
     # QQ level and group level are not subscription tiers.
     for key in ('is_svip', 'isSvip', 'isSVIP', 'is_super_vip'):
@@ -109,39 +110,40 @@ class Zanwo:
         self.send_lock = asyncio.Lock()
         self.last_send = None
 
-    async def _limit(self, event, user_id, profile):
-        svip = _svip(event.get('sender'), user_id)
-        if svip is None:
-            svip = _svip(profile, user_id)
-        if svip is None:
-            params = {'user_id': user_id}
-            if self.config.get('ONEBOT_IMPLEMENTATION', '').lower() == 'snowluma':
-                action = '_get_friend_dress'
-            elif event.get('group_id'):
-                action = 'get_group_member_info'
-                params['group_id'] = int(event['group_id'])
-            else:
-                action = 'get_stranger_info'
-            try:
-                member = await self.onebot.api(action, params)
-            except Exception:
-                member = None
-            if action != '_get_friend_dress' or (
-                isinstance(member, dict) and str(member.get('target_uin')) == str(user_id)
-            ):
-                svip = _svip(member, user_id)
-        # SVIP 无法判定时按普通上限。
-        key, default = ('ZANWO_SVIP_LIMIT', 20) if svip else ('ZANWO_LIMIT', 10)
-        limit = str(self.config.get(key, default)).strip()
-        return int(limit) if re.fullmatch(r'[1-9][0-9]{0,3}', limit) else default
+    async def _limit(self, event, bot_id):
+        # 额度取决于点赞的机器人账号。SVIP 无法判定时按普通上限。
+        params = {'user_id': bot_id}
+        if self.config.get('ONEBOT_IMPLEMENTATION', '').lower() == 'snowluma':
+            action = '_get_friend_dress'
+        elif event.get('group_id'):
+            action = 'get_group_member_info'
+            params['group_id'] = int(event['group_id'])
+        else:
+            action = 'get_stranger_info'
+        try:
+            member = await self.onebot.api(action, params)
+        except Exception:
+            member = None
+        if action == '_get_friend_dress' and isinstance(member, dict) and 'target_uin' not in member:
+            member = None
+        key, cap = ('ZANWO_SVIP_LIMIT', 20) if _svip(member, bot_id) else ('ZANWO_LIMIT', 10)
+        limit = str(self.config.get(key, cap)).strip()
+        return min(int(limit), cap) if re.fullmatch(r'[1-9][0-9]{0,3}', limit) else cap
 
     async def run(self, event, *, current=lambda: True):
         """Return a positive count on success, a notice on refusal/failure, or None if cancelled."""
         raw = str(event.get('user_id', ''))
-        if not re.fullmatch(r'[1-9][0-9]{0,14}', raw) or raw == str(self.onebot.self_id):
+        bot = str(self.onebot.self_id)
+        if not re.fullmatch(r'[1-9][0-9]{0,14}', bot):
+            return '无法确认机器人账号，未点赞。'
+        if not re.fullmatch(r'[1-9][0-9]{0,14}', raw) or raw == bot:
             return '无法确认发送者，未点赞。'
         user_id = int(raw)
-        if not current():
+
+        def active():
+            return str(self.onebot.self_id) == bot and current()
+
+        if not active():
             return
         # Reserve before the first await, across groups and private chats.
         now = self.clock()
@@ -150,7 +152,7 @@ class Zanwo:
             return '等会儿再赞'
         self.cooldowns[user_id] = float('inf')
         try:
-            return await self._top_up(event, user_id, current)
+            return await self._top_up(event, user_id, int(bot), active)
         finally:
             self.cooldowns[user_id] = self.clock() + 600
 
@@ -178,6 +180,8 @@ class Zanwo:
                 _, count = await self._read_votes(user_id, day, profile.get('uid'))
             except Exception:
                 break
+            if not current():
+                break
             observed = max(observed, count)
             if observed >= before + requested:
                 break
@@ -185,7 +189,7 @@ class Zanwo:
             self.confirmed[user_id] = observed
         return min(requested, observed - before)
 
-    async def _top_up(self, event, user_id, current):
+    async def _top_up(self, event, user_id, bot_id, current):
         day = datetime.now(CHINA).date()
         if day != self.day:
             self.day = day
@@ -198,10 +202,12 @@ class Zanwo:
             return f'查询今日点赞数失败，未点赞。{_failure(exc)}。'
         if not current():
             return
-        limit = await self._limit(event, user_id, profile)
+        limit = await self._limit(event, bot_id)
+        if not current():
+            return
         # A delayed counter must not cause another batch after cooldown.
         count = max(count, self.confirmed.get(user_id, 0))
-        remaining = min(20, limit - count)
+        remaining = limit - count
         if remaining <= 0:
             return '今天已经赞满啦'
         failure = None

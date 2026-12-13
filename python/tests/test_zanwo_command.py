@@ -89,6 +89,15 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('未确认', self.protocol.send.await_args.args[1])
         self.assertIsNone(self.bot.last_zanwo_line)
 
+    async def test_svip_sender_with_ten_likes_cannot_trigger_more(self):
+        self.votes[200000011] = 10
+        await self.bot.handle(dict(self.event(), sender={'user_id': 200000011, 'is_svip': True}))
+        self.assertEqual(self.params_for('get_group_member_info'), [
+            {'user_id': int(self.protocol.self_id), 'group_id': 200000002},
+        ])
+        self.assertFalse(self.params_for('send_like'))
+        self.assertEqual(self.protocol.send.await_args.args[1], '今天已经赞满啦')
+
     async def test_success_draws_from_instance_lines_without_repeating(self):
         path = self.bot.config.data_dir / 'zanwo-replies.txt'
         path.parent.mkdir(parents=True, exist_ok=True)
