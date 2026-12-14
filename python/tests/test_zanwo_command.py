@@ -72,6 +72,9 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
     def params_for(self, action):
         return [call.args[1] for call in self.protocol.api.await_args_list if call.args[0] == action]
 
+    def group_reply(self, user_id, text):
+        return [{'type': 'at', 'data': {'qq': str(user_id)}}, {'type': 'text', 'data': {'text': f' {text}'}}]
+
     async def test_plain_group_command_without_mention_never_repeats_or_chats(self):
         for mid in (1, 2):
             await self.bot.handle(self.event('/ZaNwO！', mid=mid))
@@ -80,7 +83,9 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}] * 2)
         self.assertFalse(self.params_for('forward_group_single_msg'))
         self.assertEqual([call.args[1] for call in self.protocol.send.await_args_list], [
-            DEFAULT_REPLIES[0].replace('{count}', '1'), '等会儿再赞', '等会儿再赞',
+            self.group_reply(200000011, DEFAULT_REPLIES[0].replace('{count}', '1')),
+            self.group_reply(200000011, '等会儿再赞'),
+            self.group_reply(200000011, '等会儿再赞'),
         ])
 
     async def test_empty_ack_without_vote_increase_never_uses_success_reply(self):
@@ -90,7 +95,9 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}])
         self.assertGreaterEqual(len(self.params_for('get_profile_like')), 2)
         self.protocol.send.assert_awaited_once()
-        self.assertIn('未确认', self.protocol.send.await_args.args[1])
+        sent = self.protocol.send.await_args.args[1]
+        self.assertEqual(sent[0], {'type': 'at', 'data': {'qq': '200000011'}})
+        self.assertIn('未确认', sent[1]['data']['text'])
         self.assertIsNone(self.bot.last_zanwo_line)
 
     async def test_probe_reaches_server_cap_and_caches_same_day_limit(self):
@@ -101,7 +108,9 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.params_for('_get_friend_dress'))
         self.assertFalse(self.params_for('get_stranger_info'))
         self.assertEqual(len(self.params_for('send_like')), 11)
-        self.assertIn('10', self.protocol.send.await_args.args[1])
+        sent = self.protocol.send.await_args.args[1]
+        self.assertEqual(sent[0], {'type': 'at', 'data': {'qq': '200000011'}})
+        self.assertIn('10', sent[1]['data']['text'])
 
         self.protocol.api.reset_mock()
         self.protocol.send.reset_mock()
@@ -109,14 +118,14 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.votes[200000012] = 10
         await self.bot.handle(dict(self.event(mid=2), user_id=200000012))
         self.assertEqual(self.params_for('send_like'), [{'user_id': 200000012, 'times': 1}])
-        self.assertEqual(self.protocol.send.await_args.args[1], '今天已经赞满啦')
+        self.assertEqual(self.protocol.send.await_args.args[1], self.group_reply(200000012, '今天已经赞满啦'))
 
         self.protocol.api.reset_mock()
         self.protocol.send.reset_mock()
         self.bot.zanwo.cooldowns.clear()
         await self.bot.handle(dict(self.event(mid=3), user_id=200000012))
         self.assertFalse(self.params_for('send_like'))
-        self.assertEqual(self.protocol.send.await_args.args[1], '今天已经赞满啦')
+        self.assertEqual(self.protocol.send.await_args.args[1], self.group_reply(200000012, '今天已经赞满啦'))
 
     async def test_success_draws_from_instance_lines_without_repeating(self):
         path = self.bot.config.data_dir / 'zanwo-replies.txt'
@@ -125,17 +134,21 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.bot.rand = lambda: .9
         for mid in (1, 2):
             await self.bot.handle(dict(self.event(mid=mid), user_id=200000010 + mid))
-        self.assertEqual([c.args[1] for c in self.protocol.send.await_args_list],
-                         ['给你点了1个赞～', '送你1个赞！'])
+        self.assertEqual([c.args[1] for c in self.protocol.send.await_args_list], [
+            self.group_reply(200000011, '给你点了1个赞～'),
+            self.group_reply(200000012, '送你1个赞！'),
+        ])
 
     async def test_fixed_history_tracks_templates_only_for_success(self):
         self.bot.config.values['FIXED_REPLY_VARIATION_ENABLED'] = '1'
         await self.bot.handle(self.event())
         await self.bot.handle(self.event(mid=2))
         await self.bot.handle(dict(self.event(mid=3), user_id=200000012))
-        self.assertEqual([c.args[1] for c in self.protocol.send.await_args_list],
-                         [DEFAULT_REPLIES[0].replace('{count}', '1'), '等会儿再赞',
-                          DEFAULT_REPLIES[1].replace('{count}', '1')])
+        self.assertEqual([c.args[1] for c in self.protocol.send.await_args_list], [
+            self.group_reply(200000011, DEFAULT_REPLIES[0].replace('{count}', '1')),
+            self.group_reply(200000011, '等会儿再赞'),
+            self.group_reply(200000012, DEFAULT_REPLIES[1].replace('{count}', '1')),
+        ])
         self.assertEqual([len(rows) for rows in self.bot.behavior.fixed.scopes.values()], [2])
 
     async def test_reply_with_bot_mention_never_targets_quoted_author(self):
@@ -146,6 +159,20 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         ]
         await self.bot.handle(event)
         self.assertEqual(self.params_for('send_like'), [{'user_id': event['user_id'], 'times': 1}] * 2)
+        sent = self.protocol.send.await_args.args[1]
+        self.assertEqual(sent[0], {'type': 'at', 'data': {'qq': str(event['user_id'])}})
+        self.assertNotEqual(sent[0]['data']['qq'], '200000099')
+
+    async def test_group_reply_preserves_face_segments_after_at(self):
+        path = self.bot.config.data_dir / 'zanwo-replies.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('赞满啦[表情:微笑]\n', encoding='utf-8')
+        await self.bot.handle(self.event())
+        self.assertEqual(self.protocol.send.await_args.args[1], [
+            {'type': 'at', 'data': {'qq': '200000011'}},
+            {'type': 'text', 'data': {'text': ' 赞满啦'}},
+            {'type': 'face', 'data': {'id': '14'}},
+        ])
 
     async def test_disabled_command_and_muted_chat_do_not_dispatch(self):
         self.registry.save_builtin({'id': 'zanwo', 'enabled': False})
@@ -171,6 +198,7 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.registry.save_builtin({'id': 'zanwo', 'scope': 'all'})
         await self.bot.handle(self.event(mid=2, group=None))
         self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}] * 2)
+        self.assertEqual(self.protocol.send.await_args.args[1], DEFAULT_REPLIES[0].replace('{count}', '1'))
 
     def test_registry_and_help(self):
         self.assertIn('zanwo', self.registry.reserved())

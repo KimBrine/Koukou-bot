@@ -864,6 +864,14 @@ class Bot:
         finally:
             self.mbti_running.discard(group)
 
+    def _zanwo_reply(self, event, text):
+        uid = str(event.get('user_id', ''))
+        if not event.get('group_id') or not re.fullmatch(r'[1-9][0-9]{0,14}', uid) or uid == str(self.onebot.self_id):
+            return text
+        body = reply_segments(f' {text}')
+        rest = body if isinstance(body, list) else [{'type': 'text', 'data': {'text': body}}]
+        return [{'type': 'at', 'data': {'qq': uid}}, *rest]
+
     async def respond_zanwo(self, event, revision):
         if not self.chat_active(event, revision):
             return
@@ -886,7 +894,7 @@ class Bot:
         if result is None or not active():
             return
         if isinstance(result, str):
-            await self.send(event, result, revision)
+            await self.send(event, self._zanwo_reply(event, result), revision)
             return
         key = chat_key(event)
         scope = ['zanwo', self.onebot.self_id, key,
@@ -897,7 +905,7 @@ class Bot:
         else:
             choices = [s for s in lines if s != self.last_zanwo_line] or lines
             line = choices[min(len(choices) - 1, int(self.rand() * len(choices)))]
-        if await self.send(event, line.replace('{count}', str(result)), revision):
+        if await self.send(event, self._zanwo_reply(event, line.replace('{count}', str(result))), revision):
             self.last_zanwo_line = line
             self.behavior.fixed.record(scope, line)
 
