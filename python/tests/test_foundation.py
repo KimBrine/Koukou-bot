@@ -109,6 +109,28 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(clean_reply('<｜DSML｜invoke name="search">'), "")
         self.assertEqual(clean_reply("完整句子，不截断。"), "完整句子，不截断。")
 
+    def test_clean_reply_strips_leaked_reasoning_and_preserves_normal_text(self):
+        leaked = (
+            '哦对，你玩的是中二节奏，跟舞萌不是一个坑，那确实不是 awa\n\n'
+            'Wait — no emoji/kaomoji allowed this turn. Let me revise: '
+            '"哦对，你玩的是中二节奏，不是舞萌的，那确实不算 awa" — "awa" is a kaomoji-ish. Avoid. Just pure text.\n\n'
+            '"哦对，你玩的是中二节奏，那确实不是舞萌玩家嘛"哦对，你玩的是中二节奏，那确实不是舞萌玩家嘛'
+        )
+        self.assertEqual(clean_reply(leaked), '哦对，你玩的是中二节奏，那确实不是舞萌玩家嘛')
+        self.assertEqual(clean_reply("完整句子，不截断。"), "完整句子，不截断。")
+        self.assertEqual(clean_reply("Wait, I should check the time first."), "Wait, I should check the time first.")
+        self.assertEqual(clean_reply("我刚学会 kaomoji 这个词。"), "我刚学会 kaomoji 这个词。")
+        self.assertEqual(clean_reply("Wait — no emoji allowed this turn. Just pure text.\n只留这一句。"), "只留这一句。")
+        self.assertEqual(clean_reply("Wait — no emoji/kaomoji allowed this turn. Just pure text."), "")
+        self.assertEqual(clean_reply('Wait — no kaomoji allowed.\n\n测试一下尾句"测试一下尾句'), "测试一下尾句")
+        for blocked in (
+            '<｜DSML｜invoke name="search">',
+            '<tool_call>x</tool_call>',
+            '<think>abc</think>',
+            '<|analysis|>abc',
+        ):
+            self.assertEqual(clean_reply(blocked), "")
+
 
 class AsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_long_memory_manual_edit_cancels_stale_task(self):

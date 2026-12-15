@@ -70,6 +70,7 @@ class ReplyContextTests(unittest.TestCase):
         self.assertIn("不从不善表达、难以示弱或不会安慰", prompt)
         self.assertIn("双方自愿的互损仍可轻松接话", prompt)
         self.assertIn("不声称已联网", prompt)
+        self.assertIn("不要输出思考过程", prompt)
 
     def test_current_time_hint_locks_accepted_target(self):
         hint = current_message_hint(self.event)
@@ -169,6 +170,7 @@ class ReplyShapeTests(unittest.TestCase):
         self.assertEqual(pick_decoration_kind(lambda: 0, preset), "emoji")
         self.assertEqual(ensure_decoration(["你好"], kind="emoji", preset=preset), ["你好🍥"])
         self.assertIn("纯文字", decoration_hint(False))
+        self.assertIn("不要展示思考", decoration_hint(False))
         self.assertEqual(strip_decoration("他说（明天）可以🍥"), "他说（明天）可以")
 
     def test_thinking_timing_only_for_question_mode(self):

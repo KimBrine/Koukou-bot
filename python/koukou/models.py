@@ -16,12 +16,127 @@ class ModelQueueTimeout(TimeoutError):
     """An interactive request could not acquire a model slot."""
 
 
+_LEAKED_REASONING_RE = re.compile(
+    r"(?:"
+    r"\bwait\s*(?:—|–|--|\s-\s)"
+    r"|\blet\s+me\b[^.\n]{0,40}\b(?:revise|rewrite|rephrase|fix|adjust|try\s+again|reword)\b"
+    r"|\bno\s+(?:emoji|kaomoji|emoticon)"
+    r"|\bemoji\s*/\s*kaomoji\b"
+    r"|\bkaomoji\b"
+    r"|\bjust\s+pure\s+text\b"
+    r"|\bself[- ]?correct"
+    r"|\ballowed\s+this\s+turn\b"
+    r"|\bpure\s+text\s+only\b"
+    r")",
+    re.I,
+)
+_QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("「", "」"))
+
+
+def _latin_cjk_counts(text):
+    return len(re.findall(r"[A-Za-z]", text)), len(re.findall(r"[\u4e00-\u9fff]", text))
+
+
+def _is_leaked_chunk(chunk):
+    if not _LEAKED_REASONING_RE.search(chunk):
+        return False
+    latin, cjk = _latin_cjk_counts(chunk)
+    return latin >= 12 and latin >= cjk * 0.5
+
+
+def _norm_for_dup(text):
+    return re.sub(r'[\s"\'“”‘’「」]+', '', text)
+
+
+def _is_near_dup(prev, curr):
+    a, b = _norm_for_dup(prev), _norm_for_dup(curr)
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    prefix = 0
+    for ca, cb in zip(a, b):
+        if ca != cb:
+            break
+        prefix += 1
+    return prefix >= 6
+
+
+def _strip_outer_quotes(text):
+    s = text.strip()
+    changed = True
+    while changed and len(s) >= 2:
+        changed = False
+        for left, right in _QUOTE_PAIRS:
+            if s.startswith(left) and s.endswith(right):
+                inner = s[len(left):-len(right)].strip()
+                if inner and left not in inner and right not in inner:
+                    s = inner
+                    changed = True
+                    break
+    return s
+
+
+def _dedup_tail(text):
+    s = text.strip()
+    m = re.fullmatch(r'["\'“”‘’「」]\s*(.+?)\s*["\'“”‘’「」]\s*\1\s*', s, re.S)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r'(["\'“”‘’「」]?)([^\n"\'“”‘’「」]{4,}?)\s*["\'“”‘’「」]\s*\2\s*$', s)
+    if m:
+        return (s[:m.start()] + m.group(2)).strip()
+    m = re.fullmatch(r'(.{6,}?)\s*\1', s, re.S)
+    if m:
+        return m.group(1).strip()
+    return s
+
+
+def _strip_leaked_reasoning(text):
+    if not _LEAKED_REASONING_RE.search(text):
+        return text
+    paragraphs = [p.strip() for p in re.split(r"\r?\n\s*\r?\n+", text) if p.strip()]
+    leaked_any = False
+    kept = []
+    for para in paragraphs:
+        para_leaked = _is_leaked_chunk(para)
+        sentences = [s.strip() for s in re.split(r"(?<=[。！？!?.])\s*|\r?\n+", para) if s.strip()]
+        sent_leaked = any(_is_leaked_chunk(s) for s in sentences)
+        if not para_leaked and not sent_leaked:
+            kept.append(para)
+            continue
+        leaked_any = True
+        clean_sents = []
+        for s in sentences:
+            if _is_leaked_chunk(s) or _LEAKED_REASONING_RE.search(s):
+                continue
+            latin, cjk = _latin_cjk_counts(s)
+            if cjk == 0 and latin > 0:
+                continue
+            clean_sents.append(s)
+        if clean_sents:
+            kept.append("".join(clean_sents) if len(clean_sents) > 1 and all(_latin_cjk_counts(x)[1] > 0 for x in clean_sents) else "\n".join(clean_sents))
+    if not leaked_any:
+        return text
+    if not kept:
+        return ""
+    deduped = []
+    for para in kept:
+        cleaned = _strip_outer_quotes(_dedup_tail(para))
+        if not cleaned:
+            continue
+        while deduped and _is_near_dup(deduped[-1], cleaned):
+            deduped.pop()
+        deduped.append(cleaned)
+    result = "\n\n".join(deduped).strip()
+    return _strip_outer_quotes(_dedup_tail(result)) if result else ""
+
+
 def clean_reply(text):
     text = str(text or "").strip()
     # Never forward leaked tool protocols or private reasoning as a chat message.
     if re.search(r"DSML|<\|.*?(?:tool|analysis)|<tool_call|<think>", text, re.I):
         return ""
-    return text
+    return _strip_leaked_reasoning(text)
 
 
 class ModelClient:

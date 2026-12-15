@@ -206,7 +206,7 @@ def pick_decoration_kind(rand=random.random, preset=None):
 
 def decoration_hint(allowed, kind="persona", preset=None):
     if not allowed:
-        return "\n\n【本条回复的装饰】只使用纯文字，不加颜文字、emoji 或 QQ 表情；语气仍以当前人格为准。"
+        return "\n\n【本条回复的装饰】只使用纯文字，不加颜文字、emoji 或 QQ 表情；语气仍以当前人格为准。只输出最终回复，不要复述或解释这条要求，不要展示思考、草稿或修改过程。"
     if kind == "persona" or not preset:
         return "\n\n【本条回复的装饰】可选择一个符合当前人格与语境的表情；没有合适的就不加，不固定偏爱某个符号。"
     voice, symbol = preset.get("voiceHint", ""), preset.get("symbol", "")
