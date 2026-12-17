@@ -83,6 +83,15 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         await self.handle(self.event('禁言他60s'), result)
         self.assertFalse(self.calls)
 
+    async def test_permission_denied_falls_back_to_ai_reply(self):
+        # 机器人没有本群管理权限时，不再回复固定拒绝文案，而是交给普通聊天（返回 False）。
+        self.roles[10] = 'member'
+        result = {"intent": "mute", "targets": [{"id": "12", "evidence": "mention"}], "duration": "60s"}
+        self.calls.clear(); self.replies.clear()
+        handled = await self.handle(self.event('禁言他60s'), result)
+        self.assertFalse(handled)
+        self.assertFalse(any('没有本群管理权限' in r for r in self.replies))
+
     async def test_management_commands_work_in_whitelisted_group_without_console_config(self):
         # 管理指令不再依赖控制台指令中心里逐个群配置 groups：白名单群自动可用。
         self.config.values['WHITELIST_GROUPS'] = '100,200'

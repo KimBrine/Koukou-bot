@@ -492,15 +492,15 @@ class Actions:
         # Every role read is fresh, before the irreversible request is reserved.
         bot_info, actor_info = await asyncio.gather(self.member(event, self.onebot.self_id), self.member(event, actor))
         if str(actor_info.get("user_id")) != actor or actor_info.get("role") not in {"owner", "admin", "member"} or str(bot_info.get("user_id")) != self.onebot.self_id:
-            await reply("没有核对上群成员身份，本次未执行。")
-            return True
+            # 身份核对不通过时不固定拒绝，交给普通聊天由 AI 自然回应。
+            return False
         needs_operator = intent in {"mute", "unmute", "whole_enable", "whole_disable"} or intent == "recall" and quote_author != actor
         if not active() or needs_operator and not self.operator(event, actor_info):
-            await reply("当前身份不满足此操作的权限，本次未执行。")
-            return True
+            # 权限不足时交给 AI 自然回应，不再返回固定拒绝文案。
+            return False
         if intent != "poke" and (str(bot_info.get("user_id")) != self.onebot.self_id or bot_info.get("role") not in {"owner", "admin"}):
-            await reply("机器人没有本群管理权限，本次未执行。")
-            return True
+            # 机器人没有本群管理权限时交给 AI 自然回应，不再返回固定拒绝文案。
+            return False
         key = f"{self.onebot.self_id}:{event['group_id']}:{event.get('message_id')}"
         if key in self.deliveries:
             await reply("这条请求已经提交或处理过，请先核对QQ结果，不会重复操作。")
@@ -568,5 +568,6 @@ class Actions:
                     pass
             await reply(text)
         else:
-            await reply("本次没有执行动作，对象身份或权限可能已变化。")
+            # 没有实际执行动作时交给 AI 自然回应，不再返回固定拒绝文案。
+            return False
         return True
