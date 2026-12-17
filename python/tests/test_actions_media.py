@@ -72,14 +72,42 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         async def reply(text): self.replies.append(text); return True
         return await self.actions.handle(event, parsed, followup=followup, quote=quote, current=current, reply=reply)
 
-    async def test_owner_or_bot_admin_with_actual_group_admin_only(self):
+    async def test_owner_or_group_admin_or_bot_admin_can_command(self):
         result = {"intent": "mute", "targets": [{"id": "12", "evidence": "mention"}], "duration": "60s"}
         for actor in [11, 13, 14, 12]:
             self.calls.clear()
             await self.handle(self.event('禁言他60s', actor=actor), result)
-            self.assertEqual(bool(self.calls), actor in {11, 13}, actor)
+            # 群主(13)、群管理员(11,14)、或机器人管理员(11) 可指挥；普通成员(12) 不可
+            self.assertEqual(bool(self.calls), actor in {11, 13, 14}, actor)
         self.roles[10] = 'member'; self.calls.clear()
         await self.handle(self.event('禁言他60s'), result)
+        self.assertFalse(self.calls)
+
+    async def test_management_commands_work_in_whitelisted_group_without_console_config(self):
+        # 管理指令不再依赖控制台指令中心里逐个群配置 groups：白名单群自动可用。
+        self.config.values['WHITELIST_GROUPS'] = '100,200'
+        self.roles[10] = 'admin'
+        self.calls.clear()
+        await self.handle(self.event('禁言他60s'), {"intent": "mute", "targets": [{"id": "12", "evidence": "mention"}], "duration": "60s"})
+        self.assertTrue(self.calls)
+        # 非白名单群仍不可用
+        self.config.values['WHITELIST_GROUPS'] = '200'
+        self.calls.clear()
+        await self.handle(self.event('禁言他60s'), {"intent": "mute", "targets": [{"id": "12", "evidence": "mention"}], "duration": "60s"})
+        self.assertFalse(self.calls)
+
+    async def test_bot_admin_member_can_command_management(self):
+        # 机器人管理员（ADMIN_USERS）即使是普通群成员，也可以指挥管理动作。
+        self.roles[12] = 'member'
+        self.roles[15] = 'member'
+        self.config.values['ADMIN_USERS'] = '11,12'
+        self.calls.clear()
+        await self.handle(self.event('禁言他60s', actor=12, mention=15), {"intent": "mute", "targets": [{"id": "15", "evidence": "mention"}], "duration": "60s"})
+        self.assertTrue(self.calls)
+        # 普通成员（非 ADMIN_USERS）仍不可指挥
+        self.config.values['ADMIN_USERS'] = '11'
+        self.calls.clear()
+        await self.handle(self.event('禁言他60s', actor=12, mention=15), {"intent": "mute", "targets": [{"id": "15", "evidence": "mention"}], "duration": "60s"})
         self.assertFalse(self.calls)
 
     async def test_self_mute_math_and_target_role_guard(self):
@@ -162,9 +190,15 @@ class ActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1], ('delete_msg', {'message_id': '99'}))
         self.calls.clear()
         await self.handle(self.event('帮我撤回', actor=14, mention=None, quote=99), result, quote)
-        self.assertFalse(self.calls)
+        self.assertEqual(self.calls[-1][0], 'delete_msg')
+        self.calls.clear()
         await self.handle(self.event('帮我撤回', actor=13, mention=None, quote=99), result, quote)
         self.assertEqual(self.calls[-1][0], 'delete_msg')
+        self.calls.clear()
+        # 普通成员（非 ADMIN_USERS、非群主/群管）不能撤回别人的消息
+        await self.handle(self.event('帮我撤回', actor=12, mention=None, quote=99), result,
+                          {'group_id': 100, 'message_id': 99, 'user_id': 14, 'message_type': 'group'})
+        self.assertFalse(self.calls)
         self.calls.clear(); bad = {**quote, 'message_id': 98}
         await self.handle(self.event('帮我撤回', mention=None, quote=99), result, bad)
         self.assertFalse(self.calls)

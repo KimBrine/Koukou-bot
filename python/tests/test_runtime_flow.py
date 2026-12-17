@@ -120,13 +120,17 @@ class RuntimeFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_rule_change_checks_actual_group_role_and_quiet_blocks_actions(self):
         await self.action('save-builtin-command',{'id':'owner-mute','enabled':True,'scope':'group','groups':[200000002]})
         self.model_reply=json.dumps({'intent':'mute','confidence':1.,'executor':'bot','targets':[{'id':'200000012','evidence':'mention'}],'duration':'一分钟'})
+        # 非机器人管理员且非群管理员 → 不能指挥
+        self.config.values['ADMIN_USERS']=''
         self.roles[200000011]='member'
         await self.publish('禁言这位一分钟',mention=200000012);await self.drain()
         self.assertFalse(any(action=='set_group_ban' for action,_ in self.calls))
-        self.roles[200000011]='admin'
+        # 机器人管理员（ADMIN_USERS）即使只是普通群成员，也可指挥
+        self.config.values['ADMIN_USERS']='200000011'
         await self.publish('禁言这位一分钟',id=2,mention=200000012);await self.drain()
         bans=[params for action,params in self.calls if action=='set_group_ban']
         self.assertEqual(bans,[{'group_id':200000002,'user_id':200000012,'duration':60}])
+        self.roles[200000011]='admin'
         hour=datetime.now(timezone(timedelta(hours=8))).hour
         spec='23:00-01:00' if hour in {23,0} else '00:00-23:59'
         await self.action('set-chat',{'key':'g200000002','patch':{'quietHours':spec}})

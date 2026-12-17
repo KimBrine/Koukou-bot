@@ -160,6 +160,9 @@ class CommandRegistry:
                 item['adminOnly'] = False
             if id == 'request-poke':
                 item.update(scope='groups', groups=[], adminOnly=False)
+            if id in MANAGEMENT:
+                # 管理指令对白名单群自动生效，控制台显示与实际一致（不再依赖逐个群配置）
+                item['groups'] = sorted(self.config.ids('WHITELIST_GROUPS'))
             item['semantic'] = id in {'summary','help','id-check'}
             item['naturalLanguage'] = item['semantic'] and settings.get(id,{}).get('naturalLanguage') is True
             if official(self.config) and id in UNAVAILABLE_FEATURES:
@@ -265,7 +268,12 @@ class CommandRegistry:
             return False
         if private and scope in {"group", "groups"} or not private and scope == "private":
             return False
-        if scope == "group" and int(event.get("group_id", 0)) not in {int(g) for g in item.get("groups", [])}:
+        if item.get("management"):
+            # 管理指令对白名单群自动生效：不再依赖控制台逐个群配置 groups。
+            # 机器人在该群是否真为管理员/群主，由执行层实时查询群成员信息核验。
+            if int(event.get("group_id", 0)) not in self.config.ids("WHITELIST_GROUPS"):
+                return False
+        elif scope == "group" and int(event.get("group_id", 0)) not in {int(g) for g in item.get("groups", [])}:
             return False
         if not item["adminOnly"]:
             return True

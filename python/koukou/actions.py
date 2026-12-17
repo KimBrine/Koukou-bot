@@ -265,7 +265,11 @@ class Actions:
         return await self.onebot.api("get_group_member_info", {"group_id": int(event["group_id"]), "user_id": int(user), "no_cache": True})
 
     def operator(self, event, actor):
-        return str(actor.get("user_id")) == str(event["user_id"]) and (actor.get("role") == "owner" or actor.get("role") == "admin" and int(event["user_id"]) in self.config.ids("ADMIN_USERS"))
+        # 群主、群管理员，或机器人管理员（ADMIN_USERS）均可指挥管理动作。
+        # 机器人自身是否管理员由执行层实时核验，不依赖控制台配置。
+        return str(actor.get("user_id")) == str(event["user_id"]) and (
+            actor.get("role") in {"owner", "admin"}
+            or int(event["user_id"]) in self.config.ids("ADMIN_USERS"))
 
     async def clarify(self, event, feature, text, current, reply, *, intent=None, duration=None):
         actor = (str(event["group_id"]), str(event["user_id"]))
