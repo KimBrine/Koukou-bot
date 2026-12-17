@@ -941,8 +941,8 @@ class Bot:
 
     async def respond_chat(self, event, parsed, quote, history, revision, *, question=False, proactive=False, can_continue=lambda: True):
         current = lambda:self.chat_active(event,revision) and can_continue()
-        cap=max(0,int(self.config.number('RATE_LIMIT_AT_PER_HOUR',45)))
-        may_indicate = current() and (not self.rate_limiter or self.rate_limiter.check(chat_key(event),ignore_gap=True,per_hour_limit=cap)['allowed'])
+        # 被动回复（@/引用/私聊）不受每小时上限限制；仅主动搭话走 RATE_LIMIT_PER_HOUR。
+        may_indicate = current()
         async with self.behavior.typing(event,current=lambda:may_indicate and current()):
             return await self._respond_chat(event,parsed,quote,history,revision,question=question,proactive=proactive,can_continue=can_continue)
 
@@ -963,7 +963,8 @@ class Bot:
         policy = self.commands.get('request-sticker') if self.commands else None
         quote_from_bot=str((quote or {}).get('user_id',(quote or {}).get('sender',{}).get('user_id','')))==self.onebot.self_id
         direct = not event.get('group_id') or parsed.at_bot or quote_from_bot
-        hour_cap=max(0,int(self.config.number('RATE_LIMIT_AT_PER_HOUR',45))) if direct else None
+        # 被动回复不限每小时条数（0=不限）；主动搭话仍用 RATE_LIMIT_PER_HOUR。
+        hour_cap = 0 if direct else None
         if self.rate_limiter and not self.rate_limiter.check(key,ignore_gap=True,per_hour_limit=hour_cap)['allowed']:
             if self.metrics:self.metrics.skipped()
             if self.runtime_stats:self.runtime_stats.note_skip()
