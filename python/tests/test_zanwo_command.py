@@ -51,10 +51,13 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         if action == 'send_like':
             user = params['user_id']
             current = self.votes.get(user, 9)
+            times = params['times']
             if current >= self.like_cap:
                 raise OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限')
+            if current + times > self.like_cap:
+                raise OneBotError('OIDB error 20003 on 0x7e5_104: 今日同一好友点赞数已达上限')
             if self.apply_likes:
-                self.votes[user] = current + params['times']
+                self.votes[user] = current + times
             return None
         raise AssertionError(action)
 
@@ -79,8 +82,12 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         for mid in (1, 2):
             await self.bot.handle(self.event('/ZaNwO！', mid=mid))
         await self.bot.handle(self.event(mid=3, group=200000003))
-        self.assertEqual(self.params_for('get_profile_like'), [{'user_id': 200000011}] * 2)
-        self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}] * 2)
+        self.assertEqual(self.params_for('get_profile_like'), [{'user_id': 200000011}] * 4)
+        self.assertEqual(self.params_for('send_like'), [
+            {'user_id': 200000011, 'times': 10},
+            {'user_id': 200000011, 'times': 1},
+            {'user_id': 200000011, 'times': 1},
+        ])
         self.assertFalse(self.params_for('forward_group_single_msg'))
         self.assertEqual([call.args[1] for call in self.protocol.send.await_args_list], [
             self.group_reply(200000011, DEFAULT_REPLIES[0].replace('{count}', '1')),
@@ -107,7 +114,7 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.params_for('get_group_member_info'))
         self.assertFalse(self.params_for('_get_friend_dress'))
         self.assertFalse(self.params_for('get_stranger_info'))
-        self.assertEqual(len(self.params_for('send_like')), 11)
+        self.assertEqual([p['times'] for p in self.params_for('send_like')], [10, 10, 1])
         sent = self.protocol.send.await_args.args[1]
         self.assertEqual(sent[0], {'type': 'at', 'data': {'qq': '200000011'}})
         self.assertIn('10', sent[1]['data']['text'])
@@ -117,7 +124,10 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.like_cap = 10
         self.votes[200000012] = 10
         await self.bot.handle(dict(self.event(mid=2), user_id=200000012))
-        self.assertEqual(self.params_for('send_like'), [{'user_id': 200000012, 'times': 1}])
+        self.assertEqual(self.params_for('send_like'), [
+            {'user_id': 200000012, 'times': 10},
+            {'user_id': 200000012, 'times': 1},
+        ])
         self.assertEqual(self.protocol.send.await_args.args[1], self.group_reply(200000012, '今天已经赞满啦'))
 
         self.protocol.api.reset_mock()
@@ -158,7 +168,11 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
             {'type': 'at', 'data': {'qq': self.protocol.self_id}},
         ]
         await self.bot.handle(event)
-        self.assertEqual(self.params_for('send_like'), [{'user_id': event['user_id'], 'times': 1}] * 2)
+        self.assertEqual(self.params_for('send_like'), [
+            {'user_id': event['user_id'], 'times': 10},
+            {'user_id': event['user_id'], 'times': 1},
+            {'user_id': event['user_id'], 'times': 1},
+        ])
         sent = self.protocol.send.await_args.args[1]
         self.assertEqual(sent[0], {'type': 'at', 'data': {'qq': str(event['user_id'])}})
         self.assertNotEqual(sent[0]['data']['qq'], '200000099')
@@ -197,7 +211,11 @@ class ZanwoCommandTests(unittest.IsolatedAsyncioTestCase):
         self.protocol.api.assert_not_awaited()
         self.registry.save_builtin({'id': 'zanwo', 'scope': 'all'})
         await self.bot.handle(self.event(mid=2, group=None))
-        self.assertEqual(self.params_for('send_like'), [{'user_id': 200000011, 'times': 1}] * 2)
+        self.assertEqual(self.params_for('send_like'), [
+            {'user_id': 200000011, 'times': 10},
+            {'user_id': 200000011, 'times': 1},
+            {'user_id': 200000011, 'times': 1},
+        ])
         self.assertEqual(self.protocol.send.await_args.args[1], DEFAULT_REPLIES[0].replace('{count}', '1'))
 
     def test_registry_and_help(self):

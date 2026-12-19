@@ -9,6 +9,11 @@ from .forward_records import CHINA
 
 DEFAULT_MAX_LIKES = 50
 HARD_MAX_LIKES = 50
+# The smallest daily per-friend allowance QQ has shown us is ten.  A batch
+# larger than the remaining allowance may be rejected as a whole, so send at
+# most this many in one request; a limit error with no increase falls back to
+# single writes to top up a partial batch without guessing the allowance.
+MAX_BATCH_LIKES = 10
 
 DEFAULT_REPLIES = (
     '给你点了 {count} 个赞，收好啦！',
@@ -162,10 +167,11 @@ class Zanwo:
             self_uid = own.get('uid') if isinstance(own, dict) else None
         return profile, _today_count(rows, self.onebot.self_id, self_uid, day)
 
-    async def _verify(self, user_id, bot_id, profile, day, before, requested, current):
+    async def _verify(self, user_id, bot_id, profile, day, before, requested, current, *, delays=(0, 1, 2)):
         # An empty send_like ACK means the request was accepted. Only retry reads.
         observed = before
-        for delay in (0, 1, 2):
+        readable = False
+        for delay in delays:
             if delay:
                 await self.pause(delay)
             if not current() or datetime.now(CHINA).date() != day:
@@ -176,12 +182,33 @@ class Zanwo:
                 break
             if not current():
                 break
+            readable = True
             observed = max(observed, count)
             if observed >= before + requested:
                 break
-        if self.day == day and self.account_id == bot_id:
+        if readable and self.day == day and self.account_id == bot_id:
             self.confirmed[user_id] = observed
-        return min(requested, observed - before)
+        return min(requested, observed - before), readable
+
+    async def _send_like(self, user_id, times):
+        """Send one write; a limit error on a batch may still have applied part."""
+        try:
+            result = await self.onebot.api('send_like', {'user_id': user_id, 'times': times})
+            if result is False or isinstance(result, dict) and (
+                result.get('success') is False or result.get('retcode', 0) != 0
+                or result.get('status') in ('failed', 'error')
+            ):
+                detail = (result.get('message') or result.get('wording') or '') if isinstance(result, dict) else ''
+                raise ValueError(detail)
+            return times, False, None
+        except Exception as exc:
+            if _is_limit_reached(exc):
+                # A single write is atomic, so a limit error there means zero.
+                return (0 if times == 1 else times), True, None
+            failure = _failure(exc)
+            if getattr(exc, 'outcome_unknown', False) or isinstance(exc, TimeoutError):
+                return times, False, failure
+            return 0, False, failure
 
     async def _top_up(self, event, user_id, bot_id, current):
         day = datetime.now(CHINA).date()
@@ -206,10 +233,14 @@ class Zanwo:
         remaining = ceiling - count
         if remaining <= 0:
             return '今天已经赞满啦'
+        before = count
+        total = 0
         failure = None
         hit_limit = False
-        requested = 0
-        for _ in range(remaining):
+        short = False
+        fallback_single = False
+        while remaining > 0:
+            times = min(MAX_BATCH_LIKES, remaining)
             async with self.send_lock:
                 if self.last_send is not None:
                     elapsed = self.clock() - self.last_send
@@ -220,37 +251,85 @@ class Zanwo:
                 if datetime.now(CHINA).date() != day:
                     return '已跨日，已停止点赞，未确认本次点赞数。'
                 try:
-                    result = await self.onebot.api('send_like', {'user_id': user_id, 'times': 1})
-                    if result is False or isinstance(result, dict) and (
-                        result.get('success') is False or result.get('retcode', 0) != 0
-                        or result.get('status') in ('failed', 'error')
-                    ):
-                        detail = (result.get('message') or result.get('wording') or '') if isinstance(result, dict) else ''
-                        raise ValueError(detail)
-                    requested += 1
-                except Exception as exc:
-                    if _is_limit_reached(exc):
-                        hit_limit = True
-                    else:
-                        failure = _failure(exc)
-                        if getattr(exc, 'outcome_unknown', False) or isinstance(exc, TimeoutError):
-                            requested += 1
-                    break
+                    asked, batch_limit, failure = await self._send_like(user_id, times)
                 finally:
                     self.last_send = self.clock()
+            if asked:
+                # A batch limit error may have applied part of the request, so
+                # read back before deciding whether a smaller batch is safe.
+                confirmed, readable = await self._verify(
+                    user_id, bot_id, profile, day, before, asked, current,
+                    delays=(0, 1) if batch_limit else (0, 1, 2),
+                )
+                if not current():
+                    return
+            else:
+                confirmed, readable = 0, False
+            if confirmed:
+                total += confirmed
+                before += confirmed
+                remaining = ceiling - before
+            if failure:
+                break
+            if batch_limit:
+                hit_limit = True
+                if confirmed:
+                    break
+                if times == 1 and asked == 0:
+                    break
+                if not readable:
+                    short = True
+                    break
+                # QQ refused the whole batch and readback proved no increase:
+                # top up with single writes, which give exact limit feedback.
+                fallback_single = True
+                break
+            if confirmed < asked:
+                short = True
+                break
+        if fallback_single:
+            requested = 0
+            for _ in range(remaining):
+                async with self.send_lock:
+                    if self.last_send is not None:
+                        elapsed = self.clock() - self.last_send
+                        if elapsed < 0.5:
+                            await self.pause(max(0.5, 0.75 - elapsed))
+                    if not current():
+                        return
+                    if datetime.now(CHINA).date() != day:
+                        return '已跨日，已停止点赞，未确认本次点赞数。'
+                    try:
+                        asked, batch_limit, failure = await self._send_like(user_id, 1)
+                    finally:
+                        self.last_send = self.clock()
+                if asked:
+                    requested += 1
+                if failure:
+                    break
+                if batch_limit:
+                    hit_limit = True
+                    break
+            if requested:
+                confirmed, _ = await self._verify(user_id, bot_id, profile, day, before, requested, current)
+                if not current():
+                    return
+                total += confirmed
+                before += confirmed
+                if confirmed < requested:
+                    short = True
         if not current():
             return
-        confirmed = await self._verify(user_id, bot_id, profile, day, count, requested, current) if requested else 0
-        if not current():
-            return
-        if hit_limit and self.day == day and self.account_id == bot_id and (count + confirmed) > 0:
+        if hit_limit and self.day == day and self.account_id == bot_id and before > 0:
             self.capped.add(user_id)
-            self.confirmed[user_id] = max(self.confirmed.get(user_id, 0), count + confirmed)
+            self.confirmed[user_id] = max(self.confirmed.get(user_id, 0), before)
         if failure:
-            return f'点赞失败，{failure}。本次已确认 {confirmed} 个赞，已停止。'
-        if hit_limit and requested == 0:
-            return '今天已经赞满啦' if count > 0 else '今天点赞已达上限，暂时点不了啦。'
-        if confirmed != requested:
-            return (f'本次只确认了 {confirmed} 个赞，其余未确认。' if confirmed
+            return f'点赞失败，{failure}。本次已确认 {total} 个赞，已停止。'
+        if short:
+            return (f'本次只确认了 {total} 个赞，其余未确认。' if total
                     else '未确认点赞生效，先不重复点啦。')
-        return confirmed
+        if total == 0:
+            if hit_limit:
+                return '今天已经赞满啦' if before > 0 else '今天点赞已达上限，暂时点不了啦。'
+            return '未确认点赞生效，先不重复点啦。'
+        return total
