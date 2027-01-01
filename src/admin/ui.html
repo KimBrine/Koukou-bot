@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Koukou Studio · QQ 机器人工作台</title>
+<link rel="stylesheet" href="/ui.css">
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="logo">Koukou Studio<small>QQ 机器人工作台 · 本地版</small></div>
+    <div id="updateNotice" class="update-notice" hidden></div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot"><span class="dot" id="sideDot"></span><span id="sideStatus">正在连接</span></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div class="toast" id="toast"></div>
+<div class="modal-backdrop" id="modalRoot" aria-hidden="true"></div>
+
+<script src="/command-center.js"></script>
+<script src="/sticker-upload.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+# Local credentials and account configuration
+.env
+.env.*
+!.env.example
+!.env.napcat.example
+*.local.json
+*.local.ps1
+*.local.bat
+*.local.md
+/personas/
+/private/
+**/vision-knowledge/
+**/training-data/
+**/reference-images/
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# Runtime chat history, memories, login state and downloads
+data/
+logs/
+cache/
+.cache/
+node_modules/
+**/data/
+**/logs/
+*.jsonl
+*.log
+*.log.*
+*.db
+*.db-*
+*.lock
+
+# Previous versions and local diagnostics
+_removed/
+work/
+backups/
+*.bak
+*.bak.*
+*.bak-*
+*.old-account.*
+*.lnk
+*.tmp
+*.zip
+*.7z
+Thumbs.db
+.DS_Store
+
+# Local launcher overrides
+llbot_path.txt
+
+# Python plugin runtime state
+plugins/python/option.yml
+plugins/python/state/
+__pycache__/
+*.pyc
+plugins/python/disabled.json
+plugins/python/settings.json
+
+# Local tool state
+.deepseek-harness/
+
+# Native Python backend build and isolated runtime
+.venv/
+*.egg-info/
+build/
+dist/
+data-python/
+logs-python/
+.pytest_cache/
