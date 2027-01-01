@@ -116,8 +116,17 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
     async def test_frontend_preserved_and_preview_identifies_migration(self):
         html = await (await self.client.get("/")).text()
         self.assertIn("Python迁移预览", html)
+        self.assertNotIn("尚未切换main", html)
         self.assertIn("window.__ADMIN_TOKEN__", html)
         self.assertEqual((await self.client.get("/app.js")).status, 200)
+
+    async def test_connected_instance_page_has_no_migration_banner(self):
+        self.admin.onebot = object()
+        html = await (await self.client.get("/")).text()
+        self.assertNotIn("Python迁移预览", html)
+        self.assertNotIn("Python后端验证实例", html)
+        self.assertNotIn("尚未切换main", html)
+        self.assertIn("window.__ADMIN_TOKEN__", html)
 
 
 if __name__ == "__main__":

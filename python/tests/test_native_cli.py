@@ -169,6 +169,8 @@ class NativeCliProcessTests(unittest.IsolatedAsyncioTestCase):
                         line = (await asyncio.wait_for(child.stdout.readline(), 15)).decode('utf-8')
                         self.assertIn('Python迁移控制台', line)
                         self.assertIn(str(port) if enabled else '关闭HTTP监听', line)
+                        self.assertIn('原生后端实例', line)
+                        self.assertNotIn('尚未切换main', line)
                         await asyncio.wait_for(online.wait(), 10)
                         lock = root/'isolated-data'/'bot.lock'
                         self.assertTrue(lock.exists())

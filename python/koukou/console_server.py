@@ -105,7 +105,7 @@ async def _serve_console(config, port, *, preview, stop, ready,
                     await runtime.start(connect=True, maintenance=True)
                 generation += 1
                 if ready is None:
-                    mode = '仅预览，QQ连接已禁用' if preview else '原生后端实例，尚未切换main'
+                    mode = '仅预览，QQ连接已禁用' if preview else '原生后端实例'
                     address = f'http://127.0.0.1:{active_port}' if enabled else '已按ADMIN_ENABLED关闭HTTP监听'
                     print(f'Python迁移控制台：{address}（{mode}）', flush=True)
                 else:
