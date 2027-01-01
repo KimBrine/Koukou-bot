@@ -1,5 +1,6 @@
 """Native ordinary-chat pipeline; additional command families remain parity-gated."""
 import asyncio
+import aiohttp
 from collections import deque
 from contextvars import ContextVar
 from datetime import datetime, timedelta
@@ -1036,11 +1037,18 @@ class Bot:
         profile = read_local_profile(self.config.data_dir)
         preset = profile.get('decoration')
         decoration_kind = pick_decoration_kind(self.rand,preset) if decoration else 'persona'
-        prompt = build_chat_prompt(self.config.persona(settings.get('persona', '')), custom_prompt=settings.get('customPrompt', ''),
-                                   old_memory=self.long_memory.text(key, parsed.text) if self.long_memory else '',
-                                   today_note=self.daily_ping.today_note(key) if self.daily_ping else '',
-                                   long_mode=question, web_enabled=bool(self.web_search) and not question, group_chat=group_chat,
-                                   custom_rules=profile.get('conversationRules') or self.config.get('CONVERSATION_RULES'))
+        persona_text = self.config.persona(settings.get('persona', ''))
+        old_memory = self.long_memory.text(key, parsed.text) if self.long_memory else ''
+        today_note = self.daily_ping.today_note(key) if self.daily_ping else ''
+        custom_prompt = settings.get('customPrompt', '')
+        custom_rules = profile.get('conversationRules') or self.config.get('CONVERSATION_RULES')
+
+        def make_prompt(web_enabled):
+            return build_chat_prompt(persona_text, custom_prompt=custom_prompt, old_memory=old_memory, today_note=today_note,
+                                     long_mode=question, web_enabled=web_enabled, group_chat=group_chat, custom_rules=custom_rules)
+
+        base_prompt = make_prompt(bool(self.web_search))
+        prompt = base_prompt
         prompt += current_message_hint(event)+focus['hint']+decoration_hint(decoration,decoration_kind,preset)
         if official(self.config):
             prompt += '\n【实际通道能力】当前为QQ开放平台机器人。仅可在有效被动窗口回复文字、图片；不具备本程序已验证的禁言、拍一拍、成员角色列表、完整群历史、文件或音乐卡片能力。不要声称执行过这些操作。内部数字编号不是QQ号，群成员OpenID与私聊OpenID不能互认身份。普通QQ表情标记只会按文字发出。'
@@ -1122,18 +1130,25 @@ class Bot:
             prompt += '\n【索图结果】当前联网表情包发送未开启、处于冷却或不在允许范围，没有搜索或发图，不能声称找到或已发送。'
         if not active():
             return False
-        web_for_turn = bool(self.web_search) and not question
+        web_for_turn = bool(self.web_search)
         if web_for_turn:
             from .web_search import generate_with_search
             try:
                 reply = await generate_with_search(self.model, self.web_search, prompt, messages[:-1], messages[-1]['content'] if messages else parsed.text, current=active)
-            except (ValueError, TimeoutError, ModelError) as error:
+            except (ValueError, TimeoutError, ModelError, aiohttp.ClientError) as error:
                 if not active():
                     raise
                 if self.logger is not None:
-                    self.logger.warning('联网搜索回答失败：%s', error)
-                await self.send(event, '这次没有取得可发送的完整回答，请稍后再试。', revision)
-                return False
+                    self.logger.warning('联网搜索回答失败，降级为直接回答：%s', error)
+                prompt = make_prompt(False) + prompt[len(base_prompt):]
+                web_for_turn = False
+                try:
+                    reply = await self.model.chat(prompt, messages, unlimited=True)
+                except (ValueError, TimeoutError, ModelError, aiohttp.ClientError):
+                    if not active():
+                        raise
+                    await self.send(event, '这次没有取得可发送的完整回答，请稍后再试。', revision)
+                    return False
         else:
             reply = await self.model.chat(prompt, messages, unlimited=True)
         if self.metrics: self.metrics.llm((time.monotonic()-started)*1000)
