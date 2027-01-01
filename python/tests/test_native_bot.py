@@ -409,6 +409,42 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         users = [item for item in self.memory.get('g200000002') if item.get('role') == 'user']
         self.assertEqual(users[-1]['content'], '/Q 1+1')
 
+    async def test_question_mode_skips_web_search_tools(self):
+        prompts = []
+
+        class Model:
+            async def chat(self, prompt, messages, **kwargs):
+                prompts.append(prompt)
+                return '直接解答'
+
+        class Search:
+            def __call__(self, *args, **kwargs):
+                raise AssertionError('question mode must not use web search')
+
+        self.bot.model = Model()
+        self.bot.web_search = Search()
+        await self.bot.handle(self.event('/Q 1+1', private=True))
+        self.assertEqual(self.output, ['直接解答'])
+        self.assertIn('本轮没有可用搜索工具', prompts[0])
+        self.assertNotIn('你有web_search搜索工具', prompts[0])
+
+    async def test_normal_chat_still_uses_web_search_when_available(self):
+        from unittest.mock import AsyncMock, patch
+
+        self.bot.web_search = object()
+        with patch('koukou.web_search.generate_with_search', new=AsyncMock(return_value='搜索回答')) as search:
+            await self.bot.handle(self.event('今天天气', private=True))
+        search.assert_awaited_once()
+        self.assertEqual(self.output, ['搜索回答'])
+
+    async def test_web_search_failure_sends_retry_notice(self):
+        from unittest.mock import AsyncMock, patch
+
+        self.bot.web_search = object()
+        with patch('koukou.web_search.generate_with_search', new=AsyncMock(side_effect=TimeoutError())):
+            await self.bot.handle(self.event('今天天气', private=True))
+        self.assertEqual(self.output, ['这次没有取得可发送的完整回答，请稍后再试。'])
+
     async def test_group_notice_decrease_leave_and_kick(self):
         class FailModel:
             async def chat(self, *args, **kwargs):

@@ -1039,7 +1039,7 @@ class Bot:
         prompt = build_chat_prompt(self.config.persona(settings.get('persona', '')), custom_prompt=settings.get('customPrompt', ''),
                                    old_memory=self.long_memory.text(key, parsed.text) if self.long_memory else '',
                                    today_note=self.daily_ping.today_note(key) if self.daily_ping else '',
-                                   long_mode=question, web_enabled=bool(self.web_search), group_chat=group_chat,
+                                   long_mode=question, web_enabled=bool(self.web_search) and not question, group_chat=group_chat,
                                    custom_rules=profile.get('conversationRules') or self.config.get('CONVERSATION_RULES'))
         prompt += current_message_hint(event)+focus['hint']+decoration_hint(decoration,decoration_kind,preset)
         if official(self.config):
@@ -1122,14 +1122,23 @@ class Bot:
             prompt += '\n【索图结果】当前联网表情包发送未开启、处于冷却或不在允许范围，没有搜索或发图，不能声称找到或已发送。'
         if not active():
             return False
-        if self.web_search:
+        web_for_turn = bool(self.web_search) and not question
+        if web_for_turn:
             from .web_search import generate_with_search
-            reply = await generate_with_search(self.model, self.web_search, prompt, messages[:-1], messages[-1]['content'] if messages else parsed.text, current=active)
+            try:
+                reply = await generate_with_search(self.model, self.web_search, prompt, messages[:-1], messages[-1]['content'] if messages else parsed.text, current=active)
+            except (ValueError, TimeoutError, ModelError) as error:
+                if not active():
+                    raise
+                if self.logger is not None:
+                    self.logger.warning('联网搜索回答失败：%s', error)
+                await self.send(event, '这次没有取得可发送的完整回答，请稍后再试。', revision)
+                return False
         else:
             reply = await self.model.chat(prompt, messages, unlimited=True)
         if self.metrics: self.metrics.llm((time.monotonic()-started)*1000)
         reply = strip_internal_reply_metadata(reply)
-        if not reply and active() and not self.web_search:
+        if not reply and active() and not web_for_turn:
             reply = strip_internal_reply_metadata(await self.model.chat(prompt+REPLY_REPAIR_HINT,messages,unlimited=True))
         if description and vision and hasattr(vision,'guard_reply'):
             reply = vision.guard_reply(reply,description)
